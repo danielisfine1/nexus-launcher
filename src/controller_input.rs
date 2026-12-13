@@ -157,17 +157,28 @@ impl Controller{
    self.switch_input_scope(next);
    self.focus_view_ids=self.collect_view_focus(ui);
    self.focus_front_ids=self.collect_foreground_focus(ui);
-   self.focus_layout=self.collect_pad_layout(ui);
-    if let Some(address)=self.focus_restore.take().or(retained){self.focused=self.focus_layout.resolve(&address);}
-    else if entering && self.pad_mode {
+    self.focus_layout=self.collect_pad_layout(ui);
+     let detail_page=self.detail.open&&self.focus_scope.starts_with("page:");
+     let primary_ready=ui.get_detail_play_visible()&&ui.get_detail_play_enabled()&&!ui.get_detail_play_busy()
+         && matches!(ui.get_detail_play_mode().as_str(),"play"|"install");
+     if let Some(address)=self.focus_restore.take().or(retained){self.focused=self.focus_layout.resolve(&address);}
+     else if entering && self.pad_mode {
         // The layout publishes buttons and repeater rows separately. Make
         // the intended landing target logical before any rect can settle focus.
-         if self.focus_scope.starts_with("dialog:quit-active-download:"){self.focused=8800;}
+          if detail_page {
+              self.detail.pad_primary_pending=!primary_ready;
+              self.focused=if primary_ready{7210}else if ui.get_detail_store_enabled(){7211}else{7200};
+          }
+          else if self.focus_scope.starts_with("dialog:quit-active-download:"){self.focused=8800;}
          else if self.focus_scope.starts_with("dialog:package-location:"){self.focused=8821;}
         else if self.focus_scope.starts_with("dialog:package-content:") {
             self.focused=ui.get_install_content_items().iter().take(201).position(|row|row.enabled)
                 .map_or(if ui.get_dialog_show_confirm() {11899} else {11898},|index|11900+index as i32);
-        }
+     }
+    if detail_page && self.pad_mode && self.detail.pad_primary_pending && primary_ready {
+        self.detail.pad_primary_pending=false;
+        self.focused=7210;
+    }
     }
    self.paint_generation=self.paint_generation%1_000_000_000+1;self.geometry.set_route(&self.focus_scope);
    self.registry.invalidate(self.paint_generation,&self.focus_scope);

@@ -127,18 +127,9 @@ fn main() {
         println!("cargo:rerun-if-changed={}", source.display());
         let text = std::fs::read_to_string(&source)
             .unwrap_or_else(|error| panic!("read {}: {error}", source.display()));
-        // The source catalogs also feed the historical launcher. Normalize only
-        // our embedded copy, not its translation IDs or the contributor files.
         let catalog: std::collections::BTreeMap<String, String> = serde_json::from_str(&text)
             .unwrap_or_else(|error| panic!("parse {}: {error}", source.display()));
-        let mut native = std::collections::BTreeMap::new();
-        for (key, value) in catalog {
-            let key = key.replace("xodus_nexus", "nexus");
-            let value = value.replace("Xodus Nexus", "Nexus Launcher")
-                .replace("XODUS NEXUS", "NEXUS LAUNCHER");
-            assert!(native.insert(key.clone(), value).is_none(), "Duplicate catalog key after normalization: {key}");
-        }
-        let bytes = serde_json::to_vec(&native).expect("encode embedded catalog");
+        let bytes = serde_json::to_vec(&catalog).expect("encode embedded catalog");
         std::fs::write(out.join(format!("{language}.json")), bytes).expect("write embedded catalog");
     }
 }
