@@ -352,6 +352,7 @@ slint::slint! {
         in property <string> label;
         in property <bool> tab: false;
         out property <length> label-width: measurement.preferred-width + 14px;
+        out property <bool> label-fits: measurement.preferred-width <= caption.width;
         measurement := Text { visible: false; text: root.label; font-size: 13px; font-weight: 600; }
         in property <bool> enabled: true;
         in property <bool> active;
@@ -359,7 +360,7 @@ slint::slint! {
         callback clicked;
         border-radius: 3px;
         background: !root.enabled ? #2c2e2c : root.active ? (hit.has-hover ? #3c8030 : #326c29) : root.neutral && !hit.has-hover ? transparent : hit.has-hover ? #454b43 : #383c37;
-        Text { x: 4px; width: parent.width - 8px; height: parent.height; text: root.label; wrap: root.tab ? char-wrap : no-wrap; color: root.enabled ? #f2f4f0 : #b2b8b0; font-size: 13px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; overflow: root.tab ? clip : elide; }
+        caption := Text { x: 4px; width: parent.width - 8px; height: parent.height; text: root.label; wrap: root.tab ? char-wrap : no-wrap; color: root.enabled ? #f2f4f0 : #b2b8b0; font-size: 13px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; overflow: root.tab ? clip : elide; }
         hit := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
     }
     component Avatar inherits Rectangle {
@@ -499,7 +500,8 @@ slint::slint! {
         out property <float> friends-tab-center: (bar.x + friends-tab.x + friends-tab.width / 2) / 1px;
         out property <float> messages-tab-center: (bar.x + messages-tab.x + messages-tab.width / 2) / 1px;
         out property <float> party-tab-center: (bar.x + party-tab.x + party-tab.width / 2) / 1px;
-        out property <bool> tabs-fit-without-wrapping: bar.ideal <= bar.tab-room;
+        // The layout can give up its preferred padding without wrapping any glyphs.
+        out property <bool> tabs-fit-without-wrapping: friends-tab.label-fits && messages-tab.label-fits && (!root.party-available || party-tab.label-fits);
         in property <string> recipient-profile-title;
         callback cancel-new-chat(int);
         callback edit-recipient(int, string);
@@ -2579,6 +2581,9 @@ mod tests {
         view.set_party_title("Party".into());
         view.set_party_available(true);
         assert!(view.get_tabs_fit_without_wrapping());
+        view.set_chat_label("This deliberately long tab label must wrap at the compact Guide width".into());
+        assert!(!view.get_tabs_fit_without_wrapping());
+        view.set_chat_label("Messages".into());
         for x in [
             view.get_friends_tab_center(),
             view.get_messages_tab_center(),
