@@ -135,6 +135,10 @@ fn regular_manifest(dir: &File, names: &[&str], owner: u32, limit: u64) -> io::R
 }
 
 pub(crate) fn verified_game(dir: &File, base: &str, owner: u32) -> io::Result<(String,String)> {
+    verified_game_metadata(dir, base, owner).map(|(name, executable, _)| (name, executable))
+}
+
+fn verified_game_metadata(dir: &File, base: &str, owner: u32) -> io::Result<(String, String, Option<String>)> {
     let mut config = String::new();
     regular_manifest(dir,&["MicrosoftGame.config"],owner,128*1024)?.take(128*1024+1).read_to_string(&mut config)?;
     if config.len() > 128*1024 { return Err(invalid("Game definition is too large")); }
@@ -143,9 +147,12 @@ pub(crate) fn verified_game(dir: &File, base: &str, owner: u32) -> io::Result<(S
     if game.tag_name().name() != "Game" { return Err(invalid("Invalid game definition")); }
     let mut ids = game.children().filter(|node|node.has_tag_name("StoreId"));
     if ids.next().and_then(|node|node.text()).map(str::trim) != Some(base) || ids.next().is_some() { return Err(invalid("Installed Store ID does not match the selected base game")); }
-    let name = game.children().find(|node|node.has_tag_name("Identity")).and_then(|node|node.attribute("Name"))
+    let identity = game.children().find(|node| node.has_tag_name("Identity"));
+    let name = identity.and_then(|node| node.attribute("Name"))
         .filter(|name| !name.is_empty() && name.len() <= 200 && name.bytes().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch,b'.'|b'-')))
         .ok_or_else(|| invalid("Invalid game package name"))?;
+    let installed_version = identity.and_then(|node| node.attribute("Version"))
+        .filter(|value| crate::core_game_updates::version(value).is_some());
     let entries = game.children().filter(|node|node.has_tag_name("ExecutableList"))
         .flat_map(|node| node.children()).filter(|node|node.has_tag_name("Executable"));
     let mut appx = regular_manifest(dir,&["appxmanifest.xml", "AppxManifest.xml"],owner,1024*1024)?;
@@ -165,7 +172,7 @@ pub(crate) fn verified_game(dir: &File, base: &str, owner: u32) -> io::Result<(S
     let mut header = [0;2];
     binary.read_exact(&mut header)?;
     if &header != b"MZ" { verify_encrypted_entry(dir, &mut binary, &path, owner)?; }
-    Ok((name.into(),path))
+    Ok((name.into(), path, installed_version.map(str::to_owned)))
 }
 
 const APPX_NS: &str = "http://schemas.microsoft.com/appx/manifest/foundation/windows10";
@@ -730,7 +737,7 @@ pub(crate) fn projection(profile: &Path, dir: &File, owner: u32) -> io::Result<(
                 games.push(game);
             }
         } else if schema!=Some(4) && row["state"]=="complete" && bytes.is_some() {
-            if let Ok((package,executable))=checked_stage(dir,owner,leaf,&row).and_then(|stage|verified_game(&stage,base,owner)) {
+            if let Ok((package,executable,installed_version))=checked_stage(dir,owner,leaf,&row).and_then(|stage|verified_game_metadata(&stage,base,owner)) {
                 completed=true;
                 let addons=crate::core_content_install::Addon::parse(&row["selectedAddons"]).ok_or_else(||invalid("Invalid saved add-on selection"))?;
                 for (index, addon) in addons.iter().enumerate() {
@@ -744,6 +751,7 @@ pub(crate) fn projection(profile: &Path, dir: &File, owner: u32) -> io::Result<(
                 let interrupted = fs::symlink_metadata(destination.join(".nexus-update-incomplete-v1")).is_ok();
                 let mut game=json!({"id":leaf,"title":title,"path":destination,"storeId":base,"library":row["library"],
                     "offerProductId":offer,"packageName":package,"executable":executable,"installState":if interrupted {"incomplete"} else {"ready"},"updateIncomplete":interrupted});
+                if let Some(version) = installed_version { game["installedVersion"] = version.into(); }
                 if let Some(account)=crate::core_saved_accounts::license_account(&row["licenseAccount"]) {game["licenseAccount"]=account.into();}
                 games.push(game);
             }
@@ -782,16 +790,17 @@ mod tests {
         let base = "AAA000000001";
         let content = "12345678-1234-abcd-9876-123456789abc";
         let done = br#"NEXUS_PROGRESS {"schema":1,"event":"progress","sequence":1,"phase":"complete","completedBytes":10,"totalBytes":10}"#;
-        for (leaf, config, appx, declared, actual) in [
-            ("flight", "MicrosoftGame.Config", "APPXMANIFEST.XML", "FlightSimulator.exe", "FlightSimulator.exe"),
-            ("dungeon", "MicrosoftGame.config", "appxmanifest.xml", "blooddungeon.exe", "BloodDungeon.exe"),
+        for (leaf, config, appx, declared, actual, version) in [
+            ("flight", "MicrosoftGame.Config", "APPXMANIFEST.XML", "FlightSimulator.exe", "FlightSimulator.exe", Some("1.2.3.4")),
+            ("dungeon", "MicrosoftGame.config", "appxmanifest.xml", "blooddungeon.exe", "BloodDungeon.exe", Some("invalid")),
         ] {
             let path = library.path.join(leaf);
             fs::create_dir(&path).unwrap();
             let stage = File::open(&path).unwrap();
             let receipt = Receipt::begin_named(&lease, owner, leaf, base, base, content, "CZ", "Fixture",
                 &library, leaf, &stage, "store-a@example.invalid", &[]).unwrap();
-            let xml = format!(r#"<Game><Identity Name="Fixture.Game"/><StoreId>{base}</StoreId><ExecutableList><Executable TargetDeviceFamily="PC" Name="{declared}"/></ExecutableList></Game>"#);
+            let version = version.map(|v| format!(r#" Version="{v}""#)).unwrap_or_default();
+            let xml = format!(r#"<Game><Identity Name="Fixture.Game"{version}/><StoreId>{base}</StoreId><ExecutableList><Executable TargetDeviceFamily="PC" Name="{declared}"/></ExecutableList></Game>"#);
             fs::write(path.join(config), &xml).unwrap();
             fs::write(path.join(appx), b"<Package/>").unwrap();
             fs::write(path.join(actual), b"MZ inert fixture").unwrap();
@@ -800,6 +809,12 @@ mod tests {
             let game = games.iter().find(|row| row["id"] == leaf).unwrap();
             assert_eq!(game["installState"], "ready");
             assert_eq!(game["executable"], actual);
+            let expected = (leaf == "flight").then_some("1.2.3.4");
+            assert_eq!(game["installedVersion"].as_str(), expected);
+            let now = chrono::Utc::now();
+            assert_eq!(crate::core_game_updates::candidate_scope(std::slice::from_ref(game), &json!({}), now).len(), usize::from(expected.is_some()));
+            let snapshot = crate::domain::json::Json::from_value(&json!({"games":[game]}));
+            assert_eq!(crate::notifications::stale_updates(&snapshot, now).len(), usize::from(expected.is_some()));
             assert!(downloads.iter().any(|row| row["id"] == leaf && row["status"] == "completed"));
             assert_eq!(fs::read_to_string(path.join(config)).unwrap(), xml);
             assert_eq!(fs::read(path.join(actual)).unwrap(), b"MZ inert fixture");
