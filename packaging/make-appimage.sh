@@ -111,6 +111,7 @@ receipt = {
     "builderImageId": builder,
     "builderRecipeSha256": recipe,
     "type2RuntimeSha256": digest(runtime, "sha256"),
+    "type2RuntimeSize": Path(runtime).stat().st_size,
     "appimage": {"name": name, "size": app.stat().st_size,
                  "sha256": digest(app, "sha256"), "sha512": digest(app, "sha512")},
     "symbols": {"name": symbols.name, "size": symbols.stat().st_size,

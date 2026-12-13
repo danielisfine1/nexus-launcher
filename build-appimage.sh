@@ -4,14 +4,21 @@ set -euo pipefail
 umask 022
 
 if (( $# > 1 )); then
-    echo "Usage: bash $0 [output.AppImage]" >&2
+    echo "Usage: bash $0 [output.AppImage | --source-snapshot-sha256]" >&2
     exit 2
 fi
 if [[ $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
     echo 'This AppImage build supports x86-64 Linux.' >&2
     exit 2
 fi
-for tool in podman sha256sum tar; do
+snapshot_only=false
+tools=(sha256sum tar)
+if [[ ${1-} == --source-snapshot-sha256 ]]; then
+    snapshot_only=true
+else
+    tools+=(podman)
+fi
+for tool in "${tools[@]}"; do
     command -v "$tool" >/dev/null || { echo "Install $tool first." >&2; exit 2; }
 done
 
@@ -43,20 +50,24 @@ fi
 
 version=$(awk -F'"' '/^version = / && !found {version=$2; found=1} END {print version}' <<< "$manifest")
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-output=${1:-Nexus-$version-x86_64.AppImage}
-name=$(basename -- "$output")
-if [[ ! "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*\.AppImage$ ]]; then
-    echo 'Choose an output filename ending in .AppImage, without spaces.' >&2
-    exit 2
-fi
-parent=$(realpath -e -- "$(dirname -- "$output")")
-symbols="${name%.AppImage}.symbols.gz"
-for path in "$name" "$name.sha512sum" "$name.candidate.json" "$symbols"; do
-    if [[ -e "$parent/$path" || -L "$parent/$path" ]]; then
-        echo "Refusing to overwrite: $parent/$path" >&2
+if $snapshot_only; then
+    parent=$(realpath -e -- "${TMPDIR:-/tmp}")
+else
+    output=${1:-Nexus-$version-x86_64.AppImage}
+    name=$(basename -- "$output")
+    if [[ ! "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*\.AppImage$ ]]; then
+        echo 'Choose an output filename ending in .AppImage, without spaces.' >&2
         exit 2
     fi
-done
+    parent=$(realpath -e -- "$(dirname -- "$output")")
+    symbols="${name%.AppImage}.symbols.gz"
+    for path in "$name" "$name.sha512sum" "$name.candidate.json" "$symbols"; do
+        if [[ -e "$parent/$path" || -L "$parent/$path" ]]; then
+            echo "Refusing to overwrite: $parent/$path" >&2
+            exit 2
+        fi
+    done
+fi
 
 tmp=$(mktemp -d -- "${parent%/}/.nexus-appimage.XXXXXXXX")
 cleanup() {
@@ -81,6 +92,10 @@ if [[ -n $(find "$tmp/src" ! -type d ! -type f -print -quit) ]]; then
 fi
 snapshot=$(LC_ALL=C tar -C "$tmp/src" --sort=name --format=gnu --mtime=@0 \
     --owner=0 --group=0 --mode='u=rwX,go=rX' -cf - "${inputs[@]}" | sha256sum | cut -d' ' -f1)
+if $snapshot_only; then
+    printf '%s\n' "$snapshot"
+    exit 0
+fi
 install -m644 -- "$tmp/src/packaging/Containerfile" "$tmp/context/Containerfile"
 recipe=$(sha256sum "$tmp/context/Containerfile" | cut -d' ' -f1)
 tag="localhost/nexus-appimage-builder:${recipe:0:32}"
