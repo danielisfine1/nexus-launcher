@@ -39,6 +39,9 @@ pub struct Options {
     pub request_close_ms: Option<u64>,
 }
 
+#[path = "app_window_mode.rs"]
+mod window_mode;
+
 pub fn parse_options() -> Result<Options, String> {
     let mut options = Options {
         profile: crate::app_paths::default_profile(),
@@ -247,7 +250,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("[nexus] Could not register the AppImage icon: {}",error.kind());
         }
     }
-    if scale_override.is_some() {
+    let current_desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+    let session_desktop = std::env::var("XDG_SESSION_DESKTOP").ok();
+    if window_mode::start_fullscreen(current_desktop.as_deref(), session_desktop.as_deref(), options.screenshot.is_some()) {
+        // Let Gamescope choose the current output size (including docks with
+        // a different aspect ratio). Never show a fixed-size window first.
+        ui.window().set_fullscreen(true);
+    } else if scale_override.is_some() {
         // Magnify the contents, not the initial window footprint. A logical
         // size here would make the default window 2880x1800 at 200%.
         ui.window().set_size(slint::PhysicalSize::new(options.width.round() as u32, options.height.round() as u32));
