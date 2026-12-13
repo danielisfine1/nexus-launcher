@@ -265,9 +265,19 @@ impl Drop for FirstInstall {
 }
 fn selected() -> io::Result<Option<&'static Selected>> {
     match SESSION.get() {
-        Some(Ok(p)) => Ok(p.as_ref()),
+        Some(Ok(Some(p))) => Ok(Some(p)),
         Some(Err(_)) => Err(bad()),
-        None => Ok(None),
+        _ => {
+            #[cfg(test)]
+            if let Some(profile) = std::env::var_os("NEXUS_SOURCE_TEST_BACKEND_PROFILE") {
+                static FIXTURE: OnceLock<io::Result<Selected>> = OnceLock::new();
+                let expected = crate::core::profiles_root().join("ci-public-backend/service");
+                if Path::new(&profile) != expected { return Err(bad()); }
+                return FIXTURE.get_or_init(|| capture(&expected)?.ok_or_else(bad))
+                    .as_ref().map(Some).map_err(|_| bad());
+            }
+            Ok(None)
+        }
     }
 }
 pub(crate) fn versions() -> io::Result<Option<(&'static str, &'static str)>> {

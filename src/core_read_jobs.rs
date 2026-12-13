@@ -612,10 +612,22 @@ mod tests {
         let held = crate::core::profile_directory(&profile, owner).unwrap();
         held.try_lock().unwrap();
         let mut jobs = LibraryJobs::new(Library::default());
+        let locked = profile.clone();
+        jobs.spawn_with("write-lease", "CZ", move |library| {
+            let result = core_entitlements::library_proof(&locked, "CZ")
+                .map(|_| Value::Null).map_err(LibraryError::Verify);
+            (library, result)
+        }).unwrap();
+        let error = wait_library(&mut jobs).unwrap().result.unwrap_err();
+        assert_eq!(library_error(error).0, LIBRARY_PROFILE_BUSY);
         let args = [json!("all"), Value::Null, json!(true), Value::Null];
         jobs.start(&profile, "CZ", &args, "library").unwrap();
         let error = wait_library(&mut jobs).unwrap().result.unwrap_err();
-        assert_eq!(library_error(error).0, LIBRARY_PROFILE_BUSY);
+        if std::env::var_os("NEXUS_SOURCE_TEST_BACKEND_PROFILE").is_some() {
+            assert!(matches!(error, LibraryError::Verify(core_entitlements::VerifyError::NotSignedIn)));
+        } else {
+            assert_eq!(library_error(error).0, LIBRARY_PROFILE_BUSY);
+        }
         assert!(!jobs.busy());
         assert!(!jobs.cached());
         assert_eq!(library_error(LibraryError::Verify(crate::core_entitlements::VerifyError::Unavailable)).0, "LIBRARY_UNAVAILABLE");

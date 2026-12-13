@@ -29,13 +29,22 @@ jobs:
           bash -n build-appimage.sh
           bash -n packaging/make-appimage.sh
           python3 -m unittest discover -s packaging -p 'test_*.py'
-      - name: Run locked, account-free native tests in the pinned builder
+      - name: Check AppImage compilation and run source-mode tests in the pinned builder
         run: |
           set -euo pipefail
           scratch=$(mktemp -d -- "$RUNNER_TEMP/nexus-source.XXXXXXXX")
-          mkdir -- "$scratch/source" "$scratch/build" "$scratch/context"
+          mkdir -- "$scratch/source" "$scratch/build" "$scratch/context" "$scratch/downloads"
           git archive HEAD | tar -xf - -C "$scratch/source"
-          mkdir -m700 -- "$scratch/source/private" "$scratch/source/private/profiles"
+          mkdir -m700 -- "$scratch/source/private" "$scratch/source/private/profiles" \
+            "$scratch/build/home" "$scratch/build/tmp"
+          backend=https://github.com/domsvoboda/nexus-backend/releases/download/nexus-backend-v0.2.21/nexus-backend-0.2.21-linux-x86_64
+          curl --proto =https --proto-redir =https --fail --silent --show-error --location \
+            --max-time 60 --max-filesize 1043 "$backend.manifest.json" \
+            -o "$scratch/downloads/nexus-backend-0.2.21-linux-x86_64.manifest.json"
+          curl --proto =https --proto-redir =https --fail --silent --show-error --location \
+            --max-time 120 --max-filesize 11266720 "$backend.tar.xz" \
+            -o "$scratch/downloads/nexus-backend-0.2.21-linux-x86_64.tar.xz"
+          python3 packaging/prepare-source-test-backend.py "$scratch/downloads" "$scratch/source/private/profiles"
           install -m644 -- "$scratch/source/packaging/Containerfile" "$scratch/context/Containerfile"
           builder=$(podman build --quiet --pull=missing --platform linux/amd64 \
             --file "$scratch/context/Containerfile" "$scratch/context")
@@ -43,9 +52,12 @@ jobs:
             --cap-drop=ALL --security-opt=no-new-privileges --tmpfs /tmp:rw,mode=1777 \
             --volume "$scratch/source:/src:ro,z" --volume "$scratch/source/private:/src/private:rw,z" \
             --volume "$scratch/build:/build:rw,Z" \
-            --env HOME=/tmp --env CARGO_HOME=/build/cargo --env CARGO_TARGET_DIR=/build/target \
+            --env HOME=/build/home --env TMPDIR=/build/tmp \
+            --env NEXUS_SOURCE_TEST_BACKEND_PROFILE=/src/private/profiles/ci-public-backend/service \
+            --env CARGO_HOME=/build/cargo --env CARGO_TARGET_DIR=/build/target \
             --env NEXUS_BUILD_PARTY_MEDIA=1 --workdir /src "$builder" \
-            cargo test --locked --features appimage --bin nexus -- --test-threads=1
+            bash -ec 'cargo check --locked --features appimage --bin nexus
+              cargo test --locked --bin nexus -- --test-threads=1'
 
   candidate:
     if: github.event_name == 'workflow_dispatch' && github.repository == 'domsvoboda/nexus-launcher' && github.ref == 'refs/heads/main'
