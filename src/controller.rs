@@ -3651,7 +3651,9 @@ impl Controller {
                 let game=self.detail.id.clone();self.open_game_update(ui,wire,&game);
             }
             "queue-tab" if self.page=="downloads" && !self.detail.open && matches!(target,"downloads"|"updates") => {
-                self.queue_updates = target=="updates";self.paint(ui);
+                self.queue_updates = target=="updates";
+                self.refresh_home_art(ui, wire);
+                self.paint(ui);
             }
             "queue-update" if ready && self.page=="downloads" && !self.detail.open && self.queue_updates => {
                 self.open_game_update(ui,wire,target);
@@ -5558,12 +5560,25 @@ impl Controller {
         let market = SettingsVm::from_json(&self.snapshot).market;
         self.home_art.retain(|art| art.market == market);
         if self.home_art.iter().any(|art| art.request.is_some()) { return; }
+        let mut installed = snapshot::games(&self.snapshot);
         let mut products: Vec<String> = match self.page.as_str() {
+            "downloads" if self.queue_updates => {
+                let updates = self.snapshot.child("gameUpdates");
+                let mut visible: Vec<_> = installed.iter().filter(|game| {
+                    game.art(false).is_none() && updates.and_then(|rows| rows.child(&game.id)).is_some_and(|row| {
+                        row.flag("available") == Some(true) && row.flag("error") != Some(true)
+                            && !row.text("error").is_some_and(|error| !error.is_empty())
+                    })
+                }).filter_map(|game| game.store_id.clone()).take(24).collect();
+                visible.extend(snapshot::ordered_downloads(&self.snapshot).into_iter()
+                    .filter(|task| task.kind.as_deref() == Some("update") && task.cover_url.is_none())
+                    .take(12).map(|task| task.product_id));
+                visible
+            }
             "downloads" => snapshot::ordered_downloads(&self.snapshot).into_iter().take(12).filter(|task|task.cover_url.is_none()).map(|task|task.product_id).collect(),
             "home" => self.home_recent().into_iter().filter(|g| g.hero_url.is_none() && !snapshot::xbox_recent_key(&g.id)).filter_map(|g| g.store_id).collect(),
             _ => Vec::new(),
         };
-        let mut installed = snapshot::games(&self.snapshot);
         installed.sort_by(|a,b| b.last_played.cmp(&a.last_played));
         products.extend(installed.iter().take(5).filter(|g|g.art(false).is_none()).filter_map(|g|g.store_id.clone()));
         if self.page == "library" && self.library.play_state != "installable" {
