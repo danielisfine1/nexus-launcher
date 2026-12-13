@@ -2878,12 +2878,19 @@ mod account_capability_tests {
             assert!(finish_setup(&profile,forbidden.to_str()).is_err(),"{}",forbidden.display());
             assert!(!profile.exists());
         }
+        let stable = |mut view: Value| {
+            // Free space can change between projections without changing the registered library.
+            for location in view["locations"].as_array_mut().unwrap() {
+                location.as_object_mut().unwrap().remove("availableBytes");
+            }
+            view
+        };
         let view=finish_setup(&profile,folder.to_str()).unwrap();
         assert_eq!(crate::core_game_libraries::default_path(&view),folder.to_str());
         let state=snapshot(&profile).unwrap();
         assert_eq!(state["settings"]["firstRunCompleted"],true);
         assert_eq!(state["settings"]["installRoot"],json!(folder));
-        assert_eq!(state["gameLibraries"],view);
+        assert_eq!(stable(state["gameLibraries"].clone()),stable(view.clone()));
         let owner=std::fs::metadata("/proc/self").unwrap().uid();let lease=profile_directory(&profile,owner).unwrap();
         let id=view["defaultId"].as_str().unwrap();
         let selected=crate::core_game_libraries::selected(&profile,&lease,owner,id,false).unwrap();
@@ -2892,7 +2899,7 @@ mod account_capability_tests {
         assert!(!profile.join("launcher-state.json").exists());
         assert_eq!(profile.read_dir().unwrap().count(),1);
         assert!(finish_setup(&profile,external.path().to_str()).is_err(),"A setup replay must not change the library");
-        assert_eq!(finish_setup(&profile,None).unwrap(),view);
+        assert_eq!(stable(finish_setup(&profile,None).unwrap()),stable(view));
         crate::core_game_libraries::change(&profile,"set-default-game-library","default").unwrap();
         let state=snapshot(&profile).unwrap();
         assert_eq!(state["settings"]["firstRunCompleted"],true);assert_eq!(state["settings"]["installRoot"],json!(profile.join("Games")));

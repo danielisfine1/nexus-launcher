@@ -433,26 +433,26 @@ fn compiled_scene_routes_actual_select_hit_to_its_original_callback(){
  ctrl.borrow_mut().focus_moved(&ui,7213);ctrl.borrow_mut().pad_action(&ui,&wire,crate::input::PadAction::Options);frame();let row=ui.get_menu_items().iter().find(|item|item.label=="View update details").unwrap();ctrl.borrow_mut().focus_moved(&ui,row.focus_id);let generation=ctrl.borrow().paint_generation;let rect=ctrl.borrow().activation_rect(row.focus_id,generation,&ui).unwrap();crate::app::activate_scene_control(&ui,row.focus_id,rect);let raw=request_frames.try_recv().unwrap();let request:serde_json::Value=serde_json::from_slice(&raw[4..]).unwrap();let id=request["id"].as_str().unwrap();wire.complete_request(id);ctrl.borrow_mut().response(&ui,&wire,id,true,&serde_json::json!({"gameId":"scene-game","installedVersion":"1.0.0.0","latestVersion":"2.0.0.0","canApply":true,"retainsOriginal":true,"token":"must-not-grant-permission"}),None);assert!(!ui.get_dialog_show_confirm());assert_eq!(ctrl.borrow().dialog.as_ref().unwrap().kind,"game-update-unavailable");ctrl.borrow_mut().intent(&ui,&wire,"native-scene-fixture",&crate::domain::connection::Connection::Ready,"dialog-cancel","","");
  eprintln!("[native-update-preview] actual-manage-menu=true exact-read-rpc=true readonly-info-visible=true no-apply-advertised=true no-confirm-or-payload=true all-prior-regressions-retained=true");
 
- // The native updater uses the original confirm -> Downloads -> Resume flow.
+  // The verified update action starts directly, then exposes Downloads and Resume.
  ctrl.borrow_mut().implemented.extend(["update-installed-game","resume-download"].into_iter().map(str::to_owned));
  let activate_update = |id| { let rect = { let mut c=ctrl.borrow_mut();c.focus_moved(&ui,id);c.activation_rect(id,c.paint_generation,&ui).unwrap() };crate::app::activate_scene_control(&ui,id,rect); };
  ctrl.borrow_mut().focus_moved(&ui,7213);ctrl.borrow_mut().pad_action(&ui,&wire,crate::input::PadAction::Options);frame();
  let action=ui.get_menu_items().iter().find(|item|item.label=="Update game").expect("original update menu item");assert!(action.enabled);
- activate_update(action.focus_id);frame();assert!(ui.get_dialog_show_confirm());assert!(ui.get_dialog_detail().contains("in place"));assert!(request_frames.try_recv().is_err());
- activate_update(8830);frame();let raw=request_frames.try_recv().expect("confirmed update emits request");let request:serde_json::Value=serde_json::from_slice(&raw[4..]).unwrap();
- assert_eq!(request["method"],"update-installed-game");assert_eq!(request["args"],serde_json::json!(["scene-game"]));
+  activate_update(action.focus_id);frame();assert!(!ui.get_dialog_open());
+  let raw=request_frames.try_recv().expect("Update game emits the verified action directly");let request:serde_json::Value=serde_json::from_slice(&raw[4..]).unwrap();
+  assert_eq!(request["method"],"update-installed-game");assert_eq!(request["args"],serde_json::json!(["scene-game"]));assert!(request_frames.try_recv().is_err());
  let id=request["id"].as_str().unwrap();wire.complete_request(id);ctrl.borrow_mut().response(&ui,&wire,id,true,&serde_json::json!({"id":"update-fixture","status":"queued"}),None);frame();assert_eq!(ctrl.borrow().page,"downloads");
  let mut resumed=update_data.clone();resumed["downloads"]=serde_json::json!([{"id":"update-fixture","kind":"update","title":"Inert update target","gameId":"scene-game","status":"paused","recovered":true,"canResumeRecovered":true}]);
  ctrl.borrow_mut().apply_snapshot(&ui,&resumed);frame();while request_frames.try_recv().is_ok(){}
  activate_update(5100);frame();let raw=request_frames.try_recv().expect("recovered update emits Resume");let request:serde_json::Value=serde_json::from_slice(&raw[4..]).unwrap();
  assert_eq!(request["method"],"resume-download");assert_eq!(request["args"],serde_json::json!(["update-fixture"]));
  let id=request["id"].as_str().unwrap();wire.complete_request(id);ctrl.borrow_mut().response(&ui,&wire,id,true,&serde_json::json!({"accepted":true,"recovery":true}),None);ctrl.borrow_mut().apply_snapshot(&ui,&update_data);
- eprintln!("[native-update-parity] actual-menu=true real-confirm=true download-page=true recovered-resume-rpc=true");
+  eprintln!("[native-update-parity] actual-menu=true direct-action=true download-page=true recovered-resume-rpc=true");
 
  // Feedback: actual featured background owns Details, and Play remains a separate callback.
  {let mut c=ctrl.borrow_mut();c.intent(&ui,&wire,"native-scene-fixture",&crate::domain::connection::Connection::Ready,"detail-close","","");c.page="home".into();c.paint(&ui);}frame();assert!(ui.get_home_has_featured());assert_eq!(ui.get_home_featured_card().key,"scene-game");
- actions.borrow_mut().clear();ctrl.borrow_mut().focus_moved(&ui,1021);let g=ctrl.borrow().paint_generation;let rect=ctrl.borrow().activation_rect(1021,g,&ui).expect("Featured background owns live detail geometry");crate::app::activate_scene_control(&ui,1021,rect);assert_eq!(actions.borrow().last().map(String::as_str),Some("home-recent-open"));assert_eq!(ctrl.borrow().detail.id,"scene-game");
- {let mut c=ctrl.borrow_mut();c.intent(&ui,&wire,"native-scene-fixture",&crate::domain::connection::Connection::Ready,"detail-close","","");c.page="home".into();c.paint(&ui);}ui.set_spotlight_primary_enabled(true);frame();actions.borrow_mut().clear();ctrl.borrow_mut().focus_moved(&ui,1020);let g=ctrl.borrow().paint_generation;let rect=ctrl.borrow().activation_rect(1020,g,&ui).unwrap();crate::app::activate_scene_control(&ui,1020,rect);assert!(actions.borrow().iter().any(|a|a=="home-primary"));assert!(!actions.borrow().iter().any(|a|a=="home-recent-open"),"Play may not leak through to the background detail action");
+  actions.borrow_mut().clear();ctrl.borrow_mut().focus_moved(&ui,1021);let g=ctrl.borrow().paint_generation;let rect=ctrl.borrow().activation_rect(1021,g,&ui).expect("Featured background owns live detail geometry");crate::app::activate_scene_control(&ui,1021,rect);assert_eq!(actions.borrow().last().map(String::as_str),Some("home-featured-open"));assert_eq!(ctrl.borrow().detail.id,"scene-game");
+  {let mut c=ctrl.borrow_mut();c.intent(&ui,&wire,"native-scene-fixture",&crate::domain::connection::Connection::Ready,"detail-close","","");c.page="home".into();c.paint(&ui);}ui.set_spotlight_primary_enabled(true);frame();actions.borrow_mut().clear();ctrl.borrow_mut().focus_moved(&ui,1020);let g=ctrl.borrow().paint_generation;let rect=ctrl.borrow().activation_rect(1020,g,&ui).unwrap();crate::app::activate_scene_control(&ui,1020,rect);assert!(actions.borrow().iter().any(|a|a=="home-primary"));assert!(!actions.borrow().iter().any(|a|matches!(a.as_str(),"home-recent-open"|"home-featured-open")),"Play may not leak through to the background detail action");
  // Stable Social chrome for both ordinary tabs and own-profile view.
  {let mut c=ctrl.borrow_mut();c.dialog=None;c.intent(&ui,&wire,"native-scene-fixture",&crate::domain::connection::Connection::Ready,"detail-close","","");c.social_open=true;c.social.tab="friends".into();c.paint(&ui);}ui.set_social_signed_in(true);ui.set_social_profile_is_own(false);frame();let tab=ctrl.borrow().registry.rect(9501).unwrap();let close=ctrl.borrow().registry.rect(9401).unwrap();assert!(ctrl.borrow().registry.rect(9410).is_none(),"Friends no longer has redundant manual refresh");ui.set_social_profile_is_own(true);frame();let own_tab=ctrl.borrow().registry.rect(9501).unwrap();let own_close=ctrl.borrow().registry.rect(9401).unwrap();assert_eq!(tab.top,own_tab.top);assert_eq!(close.top,own_close.top);
  eprintln!("[native-ui-feedback] featured-background-detail=true primary-callback-isolated=true social-tabs-stable=true close-stable=true redundant-refresh-absent=true");
@@ -499,9 +499,9 @@ fn compiled_scene_routes_actual_select_hit_to_its_original_callback(){
  {let mut c=ctrl.borrow_mut();c.apply_snapshot(&ui,&serde_json::json!({"settings":{"firstRunCompleted":true},"games":[]}));c.response(&ui,&wire,id,true,&serde_json::json!({"id":"library-remove-fixture","keptFiles":true}),None);}
   assert!(!ui.get_dialog_open());assert!(!ctrl.borrow().detail.open);assert!(!ui.get_library_rows().iter().any(|r| r.cards.iter().any(|row|row.key=="library-remove-fixture")));
   eprintln!("[library-removal] actual-manage=true cancel-no-write=true confirmed-library-only=true snapshot-clears-detail=true");
-  let queue=serde_json::json!({"settings":{"firstRunCompleted":true},"downloads":[{"id":"finished-fixture","title":"Completed fixture","status":"completed","downloadedBytes":500}],"games":[]});
-  {let mut c=ctrl.borrow_mut();c.page="downloads".into();c.apply_snapshot(&ui,&queue);}frame();
-  assert_eq!(ui.get_queue_detail(),"Manage installations");let row=ui.get_queue_rows().row_data(0).unwrap();assert_eq!(row.percent,"100%");assert_eq!(row.progress,100.0);
+   let queue=serde_json::json!({"settings":{"firstRunCompleted":true},"downloads":[{"id":"finished-fixture","title":"Completed fixture","status":"complete","downloadedBytes":500}],"games":[]});
+   {let mut c=ctrl.borrow_mut();c.page="downloads".into();c.apply_snapshot(&ui,&queue);c.intent(&ui,&wire,"native-scene-fixture",&crate::domain::connection::Connection::Ready,"queue-tab","downloads","");}frame();
+   assert_eq!(ui.get_queue_detail(),"Manage installations");let row=ui.get_queue_rows().row_data(0).unwrap();assert_eq!(row.id,"finished-fixture");assert_eq!(row.percent,"100%");assert_eq!(row.progress,100.0);
   eprintln!("[native-scene] notice-update-exact-target=true notice-message-exact-peer=true click-not-ack=true hidden-not-viewed=true visible-exact-id-ack=true no-background-options=true social-own-tab=true social-new-chat-back=true social-exact-peer=true empty-draft-send-disabled=true social-close=true search-exact-game=true search-foreground-trap=true notification-close=true notification-provider-unavailable-honest=true options-exact-game=true unrelated-focus-no-menu=true own-select-callback=true picker-open=true no-reentrant-borrow=true stale-generation-rejected=true hidden-pages-removed=true back-restores-owner=true modal-trap=true disabled-target-removed=true own-cancel-callback=true");ui.hide().unwrap();
 }
 
@@ -1558,12 +1558,13 @@ fn compiled_people_lists_route_buttons_and_ignore_stale_responses() {
     answer(&rel,false,&Value::Null);
     frame();
     call("social-open-full-profile","48","");assert!(!ui.get_expanded_profile());
-    click(9448);frame();
+    assert!(!positions.borrow().contains_key(&9448),"The compact profile has no redundant full-profile button");
+    call("social-open-full-profile","47","");frame();
     assert!(ui.get_expanded_profile());assert_eq!(ui.get_social_profile_target(),"47");
     assert!(!ui.get_social_full_profile_enabled());
     assert!(requests.try_recv().is_err(),"Expanding the current profile reuses its loaded data");
     click(9400);frame();assert!(!ui.get_expanded_profile());assert_eq!(ui.get_social_profile_target(),"47");
-    eprintln!("[full-profile] compact-button-click=true exact-peer=true back-to-same-card=true");
+    eprintln!("[full-profile] guarded-compact-intent=true exact-peer=true back-to-same-card=true");
     assert!(!ui.get_relationship_message_allowed());
     assert_eq!(ui.get_relationship_actions().row_count(),1);
     assert_eq!(ui.get_relationship_actions().row_data(0).unwrap().key,"unblock");
@@ -1587,9 +1588,20 @@ fn compiled_people_lists_route_buttons_and_ignore_stale_responses() {
     let check=next();assert_eq!(check["method"],crate::social_relationship::READ);assert_eq!(check["args"],json!(["49"]));
     let relationship=json!({"xuid":"49","isFriend":true,"favorite":true,"blocked":false,"requestState":"none","isFollowing":true,"isFollower":true});
     answer(&check,true,&relationship);frame();assert!(ui.get_menu_open());assert_eq!(ui.get_social_tab(),"friends");
-    let options=ui.get_menu_items();assert!(options.iter().any(|row|row.label=="Open full profile"&&row.enabled));
+    let options=ui.get_menu_items();let full=options.iter().find(|row|row.label=="Open full profile"&&row.enabled).unwrap();
     assert!(options.iter().any(|row|row.label=="Invite to game"&&!row.enabled));
-    let remove=options.iter().find(|row|row.label=="Remove friend").unwrap();click(remove.focus_id);frame();
+    click(full.focus_id);frame();assert!(ui.get_expanded_profile());assert_eq!(ui.get_social_profile_target(),"49");
+    for (kind, result) in [("profile",json!({"xuid":"49","gamertag":"Inert friend"})),("games",json!({"items":[]}))] {
+        let request=next();assert_eq!(request["method"],"xbox-social-people");assert_eq!(request["args"],json!([kind,"49"]));answer(&request,true,&result);
+    }
+    assert!(requests.try_recv().is_err(),"Opening the same peer reuses the relationship read from the menu");
+    frame();click(9400);frame();assert!(!ui.get_expanded_profile());assert_eq!(ui.get_social_profile_target(),"49");
+    click(9400);frame();assert_eq!(ui.get_social_tab(),"friends");
+    let person=ui.get_social_people().row_data(0).unwrap();click(person.menu_id);frame();
+    if let Ok(frame)=requests.try_recv(){let check:Value=serde_json::from_slice(&frame[4..]).unwrap();
+        assert_eq!(check["method"],crate::social_relationship::READ);assert_eq!(check["args"],json!(["49"]));answer(&check,true,&relationship);}
+    frame();assert!(ui.get_menu_open());
+    let remove=ui.get_menu_items().iter().find(|row|row.label=="Remove friend").unwrap();click(remove.focus_id);frame();
     assert_eq!(ui.get_social_profile_target(),"49");assert_eq!(ui.get_relationship_confirm(),"remove-friend");
     assert!(requests.try_iter().map(|frame|serde_json::from_slice::<Value>(&frame[4..]).unwrap()).all(|frame|frame["method"]!=crate::social_relationship::CHANGE));
     eprintln!("[desktop-people] anchored-keyboard-selection=true controller-picker=true relationship-read=true remove-requires-confirmation=true");
@@ -1992,6 +2004,7 @@ fn loading_speed_xbox_activity_reopens_without_a_second_request_and_never_crosse
     assert_eq!(read["method"],"game-activity");
     let result=json!({"status":"available","minutesPlayed":91,"lastPlayed":"2026-11-21T12:00:00Z"});
     let id=read["id"].as_str().unwrap();wire.complete_request(id);c.response(&ui,&wire,id,true,&result,None);
+    c.intent(&ui,&wire,"fixture",&crate::domain::connection::Connection::Ready,"detail-close","","");
     c.open_game_detail(&ui,&wire,"fixture-game");
     assert!(frames.try_recv().is_err());
     assert_eq!(c.detail.activity.as_ref().and_then(|v|v.get("lastPlayed")).and_then(|v|v.as_str()),Some("2026-11-21T12:00:00Z"));
@@ -2002,10 +2015,13 @@ fn loading_speed_xbox_activity_reopens_without_a_second_request_and_never_crosse
     data["auth"]["player"]="xbox-b".into();
     c.apply_snapshot(&ui,&data);
     let id=refresh["id"].as_str().unwrap();wire.complete_request(id);c.response(&ui,&wire,id,true,&result,None);
-    c.open_game_detail(&ui,&wire,"fixture-game");
+    c.settle(&ui,&wire);
     assert!(c.detail.activity.is_none());
     let new:Value=serde_json::from_slice(&frames.try_recv().unwrap()[4..]).unwrap();
-    assert_eq!(new["args"][1],false);
+    assert_eq!(new["method"],"game-activity");assert_eq!(new["args"],json!(["fixture-game",false]));
+    let id=new["id"].as_str().unwrap();wire.complete_request(id);
+    c.response(&ui,&wire,id,true,&json!({"status":"available","minutesPlayed":17,"lastPlayed":"2026-11-22T13:00:00Z"}),None);
+    assert_eq!(ui.get_detail_activity_value(),"17 min");assert!(frames.try_recv().is_err());
 }
 
 #[test]

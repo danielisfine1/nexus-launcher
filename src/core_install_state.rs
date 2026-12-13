@@ -876,9 +876,9 @@ mod tests {
         let base="AAA000000001";let content="12345678-1234-abcd-9876-123456789abc";
         let initial="store-a@example.invalid";let resumed="store-b@example.invalid";
         let done=br#"NEXUS_PROGRESS {"schema":1,"event":"progress","sequence":1,"phase":"complete","completedBytes":10,"totalBytes":10}"#;
-        let games=profile.join("Games");fs::create_dir(&games).unwrap();
-        for leaf in ["fresh","resumed","legacy"] {
-            let stage=games.join(leaf);fs::create_dir(&stage).unwrap();
+         let games=profile.join("Games");fs::DirBuilder::new().mode(0o700).create(&games).unwrap();
+         for leaf in ["fresh","resumed","legacy"] {
+             let stage=games.join(leaf);fs::DirBuilder::new().mode(0o700).create(&stage).unwrap();
             fs::write(stage.join("MicrosoftGame.config"),format!(r#"<Game><Identity Name="Fixture.Base"/><StoreId>{base}</StoreId><ExecutableList><Executable Name="Game.exe" TargetDeviceFamily="PC"/></ExecutableList></Game>"#)).unwrap();
             fs::write(stage.join("Game.exe"),b"MZ inert fixture").unwrap();
             fs::write(stage.join("appxmanifest.xml"),b"<Package/>").unwrap();

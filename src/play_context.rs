@@ -335,6 +335,7 @@ mod tests {
     fn captured_home_and_runner_survive_pointer_changes_but_not_binary_tampering() {
         let slot = tempfile::Builder::new()
             .prefix("plan-check-")
+            .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(crate::core::profiles_root())
             .unwrap();
         let base = slot.path();
