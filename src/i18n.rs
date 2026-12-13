@@ -1,10 +1,5 @@
-//! Localization: the 10 catalogs shipped in `upstream/assets/locales` are
-//! embedded at build time (build.rs) and loaded here with English fallback.
-//!
-//! Fidelity note (planning/ui-inventory.md §9): only `en.json` has full key
-//! coverage (1179 keys). Every other catalog is partial, so a missing key falls
-//! back to English exactly as i18next does in the current renderer. Translating
-//! the remaining catalogs is upstream content work, not part of this port.
+//! The catalogs in `locales/` are embedded at build time. Missing translations
+//! fall back to the English catalog.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -25,6 +20,7 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("es", catalog!("es")),
     ("fr", catalog!("fr")),
     ("it", catalog!("it")),
+    ("ja", catalog!("ja")),
     ("pl-PL", catalog!("pl-PL")),
     ("pt-BR", catalog!("pt-BR")),
     ("sv", catalog!("sv")),
@@ -352,5 +348,18 @@ mod tests {
         assert_eq!(resolve(Some("system"), &["de-DE".into(), "en".into()]), "de");
         assert_eq!(resolve(Some("system"), &["zh-TW".into()]), "zh-Hant");
         assert_eq!(resolve(Some("xx-YY"), &[]), "en");
+    }
+
+    #[test]
+    fn japanese_catalog_resolves_for_system_locale() {
+        let japanese = resolve(Some("system"), &["ja-JP".into()]);
+        assert_eq!(japanese, "ja");
+        assert_eq!(t(&japanese, "ui.home_3a78695", &[]), "ホーム");
+    }
+
+    #[test]
+    fn native_store_region_text_is_available_for_translation() {
+        assert_eq!(catalogs().messages.exact.get("Store region").map(String::as_str), Some("native.store_region_56b156b0e0"));
+        assert_eq!(message("xx-YY", "Store region"), "Store region");
     }
 }

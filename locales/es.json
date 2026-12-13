@@ -1091,5 +1091,14 @@
   "ui.your_owned_games_game_pass_games_and_local_insta_ebb2bf4": "Tus juegos en propiedad, los juegos de Game Pass y las instalaciones locales.",
   "ui.your_pc_games_brought_together_354f2fc": "Tus juegos de PC, todos juntos.",
   "ui.your_settings_and_games_will_not_change_3e99619": "Tu configuración y tus juegos no cambiarán.",
-  "ui.your_wallet_provider_handles_its_password_window_eb886e1": "Tu proveedor de cartera gestiona su ventana de contraseña. Nexus Launcher no recibe la contraseña, no activa una cartera desactivada ni restablece las credenciales guardadas."
+  "ui.your_wallet_provider_handles_its_password_window_eb886e1": "Tu proveedor de cartera gestiona su ventana de contraseña. Nexus Launcher no recibe la contraseña, no activa una cartera desactivada ni restablece las credenciales guardadas.",
+  "game.back_to_home": "Regresar a inicio",
+  "cloud.warning_title": "Guardado en la nube necesita tu atención",
+  "cloud.view_game": "Ver juego",
+  "auth.change_player_account": "Cambiar cuenta de usuario",
+  "auth.sign_out_unknown_help": "Cierra las sesiones activas y elimina el registro de dispositivos. Sesiones de la tienda pueden quedar abiertas",
+  "auth.sign_out_all": "Cerrar todas las sesiones",
+  "auth.hide_management": "Ocultar administración de cuenta.",
+  "backend.install_from_archive": "Instalar desde archivo",
+  "backend.local_build": "Versión local. No publicada."
 }

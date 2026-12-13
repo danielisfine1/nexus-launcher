@@ -748,5 +748,20 @@
   "ui.your_pc_games_brought_together_354f2fc": "你的 PC 游戏，尽归一处。",
   "ui.your_settings_and_games_will_not_change_3e99619": "你的设置和游戏不会改变。",
   "ui.your_wallet_provider_handles_its_password_window_eb886e1": "钱包提供商自行处理其密码窗口。Nexus Launcher 不接收密码，也不启用已禁用的钱包或重置存储的凭据。",
-  "settings.cache_limit_error": "请输入 0.25 至 1024 GiB 之间的缓存上限。"
+  "settings.cache_limit_error": "请输入 0.25 至 1024 GiB 之间的缓存上限。",
+  "downloads.update_state_unreadable": "无法检查安装更新状态。请检查游戏文件夹的访问权限。",
+  "friends.invitation_count_many": "{{count}} 份游戏邀请",
+  "friends.invitation_count_zero": "{{count}} 份游戏邀请",
+  "controllers.dualshock4_help": "对 DualShock 4 手柄（包括无线适配器）使用 SDL 输入。",
+  "library.stop_update_check": "停止检查更新",
+  "friends.invitation_count_two": "{{count}} 份游戏邀请",
+  "controllers.dualshock4_compatibility": "DualShock 4 手柄兼容模式",
+  "friends.invitation_count_few": "{{count}} 份游戏邀请",
+  "cloud.conflict": "本地存档与云存档存在冲突。为了保护您的游戏进度，已暂停云存档同步。请保留本地存档；现版本运行时尚未实现存档选择。",
+  "cloud.upload": "云存档同步遇到了错误。进度有可能只保留在这台设备上。请保留您的本地存档。",
+  "game.back_to_home": "回到主页",
+  "cloud.warning_title": "云端存档需要注意",
+  "cloud.view_game": "查看游戏",
+  "cloud.conflict_retry": "云存档同步已暂停。请重新启动游戏，然后在冲突对话框中选择一个存档。在确认选择生效之前，请保留您的本地存档。",
+  "cloud.unavailable": "云存档同步暂不可用。进度有可能只保留在这台设备上。请保留您的本地存档。"
 }
