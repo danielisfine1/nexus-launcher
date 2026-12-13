@@ -344,7 +344,7 @@ pub struct Controller {
     steam_choice:Option<(String,String)>,
     runtime_chooser:Option<(u64,String,Option<String>)>,
     runtime_import_choice:Option<(String,String,String)>,
-    shortcut_launch_results:HashMap<String,Option<bool>>,
+    shortcut_launch_results:HashMap<String,Option<Result<(),String>>>,
     pub pad_capability: crate::platform::pad::PadCapability,
     pub tray_capability: crate::platform::tray::TrayCapability,
     /// One UI-owned chooser at a time. Unrelated native replies cannot consume it.
@@ -2725,7 +2725,9 @@ impl Controller {
             return;
         }
         if method=="launch-game" {
-            if let Some(outcome)=self.shortcut_launch_results.get_mut(id){*outcome=Some(ok);}
+            if let Some(outcome)=self.shortcut_launch_results.get_mut(id){
+                *outcome=Some(if ok {Ok(())} else {Err(error.and_then(|e|e["message"].as_str()).unwrap_or("The game could not be started.").to_owned())});
+            }
             if !ok && error.and_then(|e|e["message"].as_str())==Some(crate::core_cloud_diagnostics::REVIEW_BEFORE_PLAY)
                 && self.open_cloud_launch_review(ui) {return;}
             if !ok && error.is_some_and(|e|e["code"]==crate::core_battleye::CONSENT_CODE) {
@@ -5862,12 +5864,22 @@ impl Controller {
         let request=self.send(ui,wire,"launch-game",self.launch_arguments(id,context),"shortcut-launch")?;
         self.shortcut_launch_results.insert(request.clone(),None);Ok(request)
     }
-    pub fn take_shortcut_launch_result(&mut self,id:&str)->Option<bool>{let result=self.shortcut_launch_results.get(id).copied().flatten()?;self.shortcut_launch_results.remove(id);Some(result)}
+    pub fn take_shortcut_launch_result(&mut self,id:&str)->Option<Result<(),String>>{
+        self.shortcut_launch_results.get(id)?.as_ref()?;
+        self.shortcut_launch_results.remove(id).flatten()
+    }
     pub fn forget_shortcut_launch(&mut self,id:&str){self.shortcut_launch_results.remove(id);}
     pub fn cancel_from_steam(&mut self,ui:&App,wire:&Wire,request_id:&str){
         if !self.pending.values().any(|method|method=="cancel-game"){let _=self.send(ui,wire,"cancel-game",vec![json!(request_id)],"steam-stop");}
     }
-    pub fn shortcut_error(&mut self,ui:&App,message:&str){self.toast(ui,"error",&self.lang.text(message));}
+    pub fn reveal_shortcut_failure(&mut self,ui:&App,wire:&Wire,game:&str,message:Option<&str>){
+        self.open_game_detail(ui,wire,game);
+        if let Some(message)=message {
+            if self.detail.open&&self.detail.kind=="game"&&self.detail.id==game{self.detail.error=Some(message.to_owned());}
+            self.toast(ui,"error",&self.lang.text(message));
+            self.paint(ui);
+        }
+    }
     fn dispatch_game_action(&mut self, ui: &App, wire: &Wire, id: &str, can_launch: bool) {
         if self.can_stop_game(id) {
             let args=self.snapshot.child("gameOperation").and_then(|op|op.text("requestId")).map(|id|vec![json!(id)]).unwrap_or_default();
