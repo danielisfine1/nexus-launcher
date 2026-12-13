@@ -753,5 +753,16 @@
   "downloads.update_backend_required": "Zaktualizuj backend Nexus w Ustawieniach, zanim bezpiecznie zaktualizujesz zainstalowane gry.",
   "downloads.update_validation_failed": "Weryfikacja aktualizacji nie powiodła się. Wznów aktualizację przed rozpoczęciem gry.",
   "friends.send_shortcut": "Enter, aby wysłać; Shift+Enter, aby dodać nową linię.",
-  "game.back_to_store": "Powrót do Sklepu"
+  "game.back_to_store": "Powrót do Sklepu",
+  "backend.install_from_archive": "Zainstaluj z archiwum",
+  "backend.local_installed": "Lokalny backend zainstalowany i zweryfikowany dla tego komputera. Nie jest to opublikowane wydanie.",
+  "runtime.families_help": "Instaluj i aktualizuj każdą rodzinę runtime niezależnie. Każda gra wybiera swój runtime w ustawieniach gry.",
+  "backend.local_build": "Lokalna kompilacja. Nie jest to opublikowane wydanie.",
+  "runtime.standard_title": "Runtime Standard",
+  "runtime.families_not_installed": "Nie zainstalowano",
+  "runtime.families_installed": "{{name}} zainstalowano i zweryfikowano. Pozostałe rodziny runtime, wybory gier, prefiksy i zapisy lokalne nie zostały zmienione.",
+  "runtime.families_import": "Zainstaluj z archiwum",
+  "runtime.families_current": "Ten runtime jest aktualny.",
+  "runtime.family_standard_default": "Standardowy (domyślny)",
+  "settings.guide_enable_help_short": "Otwieraj znajomych i czaty podczas grania. Mogą być potrzebne uprawnienia do skrótów na pulpicie; obsługa pełnego ekranu zależy od Twojego środowiska graficznego."
 }
