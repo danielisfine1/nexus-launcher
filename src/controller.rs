@@ -668,6 +668,9 @@ pub struct DetailState {
     pub metadata: Option<Json>,
     pub metadata_loading: bool,
     metadata_request: Option<String>,
+    metadata_retry_at: Option<std::time::Instant>,
+    metadata_retry_count: u8,
+    pad_primary_pending: bool,
     pub activity: Option<Json>,
     pub activity_loading: bool,
     activity_request: Option<String>,
@@ -1037,6 +1040,11 @@ impl Controller {
     }
 
     pub fn frame(&mut self, ui: &App, wire: &Wire) {
+        if self.detail.open && self.detail.metadata_retry_at.is_some_and(|at| std::time::Instant::now() >= at) {
+            self.detail.metadata_retry_at = None;
+            self.detail_load_metadata(ui, wire);
+            self.paint(ui);
+        }
         // A transient Xbox read failure (busy lane, account identity settling)
         // is retried here while the rest of the detail stays interactive.
         if self.detail.open && !self.detail.achievements_loading
@@ -2498,8 +2506,13 @@ impl Controller {
             // A missing public record or mismatched product must leave the
             // saved game or catalog card's own title and description in place.
             let details = Json::from_value(result);
-            self.detail.metadata = (ok && !self.detail.product_id.is_empty()
-                && details.text("productId") == Some(self.detail.product_id.as_str())).then_some(details);
+            if ok && !self.detail.product_id.is_empty()
+                && details.text("productId") == Some(self.detail.product_id.as_str()) {
+                self.detail.metadata = Some(details);
+                self.detail.metadata_retry_count = 0;
+            } else if !ok {
+                self.detail_metadata_failed(error.is_some_and(|value| value["retryable"] == true));
+            }
             self.paint(ui);
             return;
         }
@@ -5137,14 +5150,24 @@ impl Controller {
     /// Gallery image URLs from the applied metadata (Microsoft Store
     /// screenshots only; the source also allows hero art as a fallback).
     pub fn detail_gallery(&self) -> Vec<String> {
-        let Some(meta) = &self.detail.metadata else { return Vec::new() };
-        let mut images: Vec<String> = meta.items("screenshots").iter().filter_map(Json::as_str).map(str::to_string).collect();
-        if images.is_empty() {
-            if let Some(hero) = meta.text("heroUrl") {
-                images.push(hero.to_string());
-            }
+        let sources = [self.detail.metadata.as_ref(), self.detail_catalog_product()];
+        for source in sources.into_iter().flatten() {
+            let images: Vec<String> = source.items("screenshots").iter().filter_map(Json::as_str)
+                .filter(|url| !url.is_empty()).map(str::to_string).collect();
+            if !images.is_empty() { return images; }
         }
-        images
+        sources.into_iter().flatten().find_map(|source| source.text("heroUrl").filter(|url| !url.is_empty()))
+            .map(|hero| vec![hero.to_owned()]).unwrap_or_default()
+    }
+
+    pub(crate) fn detail_catalog_product(&self) -> Option<&Json> {
+        if self.detail.kind != "catalog" || self.detail.product_id.is_empty() { return None; }
+        let id = self.detail.product_id.as_str();
+        if self.detail.back_to == "library" {
+            self.library_product(id).or_else(|| self.store_product_ref(id))
+        } else {
+            self.store_product_ref(id)
+        }
     }
 
     /// Opens a Store product's detail page by identity (real reply required for
@@ -5237,12 +5260,34 @@ impl Controller {
     }
 
     fn detail_load_metadata(&mut self, ui: &App, wire: &Wire) {
+        if self.detail.metadata_request.is_some() { return; }
+        self.detail.metadata_loading = false;
         if !self.detail.open || self.detail.product_id.is_empty() || !self.implemented("game-details") { return; }
         let target = if self.detail.kind == "catalog" {
             json!({ "productId": self.detail.product_id, "scope": "public-store" })
         } else { json!(self.detail.id) };
-        self.detail.metadata_request = self.send(ui, wire, "game-details", vec![target], "detail-metadata").ok();
-        self.detail.metadata_loading = self.detail.metadata_request.is_some();
+        match self.send(ui, wire, "game-details", vec![target], "detail-metadata") {
+            Ok(id) => {
+                self.detail.metadata_request = Some(id);
+                self.detail.metadata_loading = true;
+            }
+            Err(reason) => self.detail_metadata_failed(Self::detail_read_send_retryable(&reason)),
+        }
+    }
+
+    fn detail_read_send_retryable(reason: &str) -> bool {
+        reason.contains("slots are in flight") || reason == "request queue is full"
+    }
+
+    fn detail_metadata_failed(&mut self, retryable: bool) {
+        self.detail.metadata_retry_at = None;
+        self.detail.metadata_loading = false;
+        if retryable && self.detail.metadata_retry_count < 2 {
+            self.detail.metadata_retry_count += 1;
+            let delay = 1200 * u64::from(self.detail.metadata_retry_count);
+            self.detail.metadata_retry_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(delay));
+            self.detail.metadata_loading = true;
+        }
     }
 
     fn detail_xbox_scope(snapshot: &Json) -> (Option<bool>, bool, Option<String>, Option<String>, String) {
@@ -5277,9 +5322,7 @@ impl Controller {
         self.detail.achievements_request = match self.send(ui, wire, "game-achievements", vec![target, json!(revalidate)], "detail-achievements") {
             Ok(id) => Some(id),
             Err(reason) => {
-                // A full wire is transient; every other send refusal is final.
-                let retryable = reason.contains("slots are in flight");
-                self.achievements_request_failed(ui, retryable);
+                self.achievements_request_failed(ui, Self::detail_read_send_retryable(&reason));
                 None
             }
         };
@@ -5856,10 +5899,14 @@ impl Controller {
 
     /// Looks a product up in whatever feed the Store page currently shows.
     pub fn store_product(&self, product_id: &str) -> Option<Json> {
+        self.store_product_ref(product_id).cloned()
+    }
+
+    fn store_product_ref(&self, product_id: &str) -> Option<&Json> {
         let feeds = [self.store.search.as_ref(), self.store.featured.as_ref(), self.store.browse.as_ref(),self.gamepass.shelf.as_ref(),self.global_suggestions.as_ref()];
         for feed in feeds.into_iter().flatten() {
             if let Some(product) = feed.items("products").iter().find(|product| product.text("productId") == Some(product_id)) {
-                return Some(product.clone());
+                return Some(product);
             }
         }
         None
@@ -7584,6 +7631,9 @@ impl Controller {
         use crate::input::{Direction, PadAction};
         use slint::ComponentHandle;
         self.switch_input_scope(self.current_input_scope(ui));self.settle_focus();
+        if self.focus_scope.starts_with("page:") && matches!(action, PadAction::Direction(_) | PadAction::Accept) {
+            self.detail.pad_primary_pending = false;
+        }
         if self.focus_scope.starts_with("unported:")&&!matches!(action,PadAction::Back|PadAction::Social){let text=self.lang.text("Controller navigation in this panel is not available yet. Use pointer or keyboard, or press Back.");self.toast(ui,"info",&text);return None;}
         // A modal picker owns pad navigation. Its ordered rows include offscreen
         // entries, unlike spatial navigation over the page's visible controls.
@@ -7753,7 +7803,7 @@ impl Controller {
 
     // ---------------------------------------------------------- focus/keyboard
 
-    pub fn focus_moved(&mut self,ui:&App,id:i32){if self.input_allows(id){self.focused=id;self.remember_page_focus();use slint::ComponentHandle;ui.global::<crate::generated::Focus>().set_focused(id);}}
+    pub fn focus_moved(&mut self,ui:&App,id:i32){if self.input_allows(id){if self.focus_scope.starts_with("page:"){self.detail.pad_primary_pending=false;}self.focused=id;self.remember_page_focus();use slint::ComponentHandle;ui.global::<crate::generated::Focus>().set_focused(id);}}
 
     pub fn key(&mut self,ui:&App,wire:&Wire,text:&str,control:bool,shift:bool,alt:bool,meta:bool)->Option<UiInput>{self.keyboard_input(ui,wire,text,control,shift,alt,meta)}
 
