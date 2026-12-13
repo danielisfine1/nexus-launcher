@@ -1,0 +1,120 @@
+name: Native Launcher CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [develop, main]
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        description: Exact reviewed main commit (40 lowercase hex digits)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check packaging scripts and candidate verifier
+        run: |
+          bash -n build-appimage.sh
+          bash -n packaging/make-appimage.sh
+          python3 -m unittest discover -s packaging -p 'test_*.py'
+      - name: Check AppImage compilation and run source-mode tests in the pinned builder
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d -- "$RUNNER_TEMP/nexus-source.XXXXXXXX")
+          mkdir -- "$scratch/source" "$scratch/build" "$scratch/context" "$scratch/downloads"
+          git archive HEAD | tar -xf - -C "$scratch/source"
+          mkdir -m700 -- "$scratch/source/private" "$scratch/source/private/profiles" \
+            "$scratch/build/home" "$scratch/build/tmp"
+          backend=https://github.com/domsvoboda/nexus-backend/releases/download/nexus-backend-v0.2.21/nexus-backend-0.2.21-linux-x86_64
+          curl --proto =https --proto-redir =https --fail --silent --show-error --location \
+            --max-time 60 --max-filesize 1043 "$backend.manifest.json" \
+            -o "$scratch/downloads/nexus-backend-0.2.21-linux-x86_64.manifest.json"
+          curl --proto =https --proto-redir =https --fail --silent --show-error --location \
+            --max-time 120 --max-filesize 11266720 "$backend.tar.xz" \
+            -o "$scratch/downloads/nexus-backend-0.2.21-linux-x86_64.tar.xz"
+          python3 packaging/prepare-source-test-backend.py "$scratch/downloads" "$scratch/source/private/profiles"
+          install -m644 -- "$scratch/source/packaging/Containerfile" "$scratch/context/Containerfile"
+          builder=$(podman build --quiet --pull=missing --platform linux/amd64 \
+            --file "$scratch/context/Containerfile" "$scratch/context")
+          podman run --rm --pull=never --platform linux/amd64 --userns=keep-id --read-only \
+            --cap-drop=ALL --security-opt=no-new-privileges --tmpfs /tmp:rw,mode=1777 \
+            --volume "$scratch/source:/src:ro,z" --volume "$scratch/source/private:/src/private:rw,z" \
+            --volume "$scratch/build:/build:rw,Z" \
+            --env HOME=/build/home --env TMPDIR=/build/tmp \
+            --env NEXUS_SOURCE_TEST_BACKEND_PROFILE=/src/private/profiles/ci-public-backend/service \
+            --env CARGO_HOME=/build/cargo --env CARGO_TARGET_DIR=/build/target \
+            --env NEXUS_BUILD_PARTY_MEDIA=1 --workdir /src "$builder" \
+            bash -ec 'cargo check --locked --features appimage --bin nexus
+              cargo test --locked --bin nexus -- --test-threads=1'
+
+  candidate:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'domsvoboda/nexus-launcher' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require the reviewed main commit and its successful source run
+        env:
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_SHA" = "$EXPECTED_COMMIT"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$EXPECTED_COMMIT"
+          source_runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/native-ci.yml/runs?event=push&branch=main&head_sha=$EXPECTED_COMMIT&per_page=20")
+          id=$(jq -er --arg sha "$EXPECTED_COMMIT" '.workflow_runs | map(select(
+            .event == "push" and .head_branch == "main" and .head_sha == $sha and
+            .status == "completed" and .conclusion == "success")) | first | .id // empty' <<< "$source_runs")
+          test -n "$id"
+          {
+            printf 'Source commit: `%s`\n\n' "$EXPECTED_COMMIT"
+            printf 'Source checks: %s/%s/actions/runs/%s\n\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$id"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Build and verify the AppImage without publishing
+        run: |
+          set -euo pipefail
+          git diff --quiet
+          git diff --cached --quiet
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          out="$RUNNER_TEMP/nexus-candidate"
+          mkdir -- "$out"
+          export NEXUS_BUILD_CACHE="$RUNNER_TEMP/nexus-appimage-cache"
+          snapshot=$(TMPDIR="$RUNNER_TEMP" bash build-appimage.sh --source-snapshot-sha256)
+          recipe=$(sha256sum packaging/Containerfile | cut -d' ' -f1)
+          runtime_sha256=$(awk -F= '/^ARG TYPE2_RUNTIME_SHA256=/ {print $2}' packaging/Containerfile)
+          bash build-appimage.sh "$out/Nexus-$version-x86_64.AppImage"
+          builder=$(podman image inspect --format '{{.Id}}' "localhost/nexus-appimage-builder:${recipe:0:32}")
+          python3 packaging/verify-candidate.py "$out" --version "$version" \
+            --commit "$GITHUB_SHA" --tree "$(git rev-parse HEAD^{tree})" \
+            --recipe-sha256 "$recipe" --snapshot-sha256 "$snapshot" \
+            --runtime-sha256 "$runtime_sha256" --builder-id "$builder" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Store the verified candidate in Actions only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nexus-appimage-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nexus-candidate/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
