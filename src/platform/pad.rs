@@ -238,13 +238,12 @@ impl Pads {
                 .map(|(i, axis)| (AbsoluteAxisCode(i as u16), (axis.minimum, axis.maximum)))
                 .collect();
             let mut sample = Sample::new(ranges);
-            // xpad reports the historical BTN_X/BTN_Y aliases, which are
-            // reversed relative to the positional BTN_WEST/BTN_NORTH names.
-            // Other drivers (notably PlayStation) use the positional scheme.
-            sample.xpad_face_buttons = path.file_name().and_then(|event|
+            let xpad = path.file_name().and_then(|event|
                 std::path::Path::new("/sys/class/input").join(event).join("device").canonicalize().ok()
             ).is_some_and(|device| device.ancestors().any(|parent|
                 parent.join("driver").read_link().is_ok_and(|driver| driver.file_name()==Some("xpad".as_ref()))));
+            let id = device.input_id();
+            sample.xbox_face_aliases = uses_xbox_face_aliases(xpad, id.vendor(), id.product());
             if let Some(axes) = absolute {
                 for (index, axis) in axes
                     .iter()
@@ -343,9 +342,17 @@ impl Pad {
     }
 }
 
+fn uses_xbox_face_aliases(xpad: bool, vendor: u16, product: u16) -> bool {
+    // The historical BTN_X/BTN_Y aliases are reversed relative to the
+    // positional BTN_WEST/BTN_NORTH names. VirtIO forwards the physical Xbox
+    // Wireless Controller's event codes and input ID, but not its host driver.
+    // Steam Input's virtual Xbox-compatible pad also uses the legacy aliases.
+    xpad || matches!((vendor, product), (0x045e, 0x0b13) | (0x28de, 0x11ff))
+}
+
 struct Sample {
     frame: PadFrame,
-    xpad_face_buttons: bool,
+    xbox_face_aliases: bool,
     axis_ranges: HashMap<AbsoluteAxisCode, (i32, i32)>,
     right_y: Option<AbsoluteAxisCode>,
     dpad_keys: [bool; 4],
@@ -378,7 +385,7 @@ impl Sample {
         };
         Self {
             frame: PadFrame::default(),
-            xpad_face_buttons: false,
+            xbox_face_aliases: false,
             axis_ranges,
             right_y,
             dpad_keys: [false; 4],
@@ -416,8 +423,8 @@ impl Sample {
         let index = match code {
             KeyCode::BTN_SOUTH => 0,
             KeyCode::BTN_EAST => 1,
-            KeyCode::BTN_WEST => if self.xpad_face_buttons {3} else {2},
-            KeyCode::BTN_NORTH => if self.xpad_face_buttons {2} else {3},
+            KeyCode::BTN_WEST => if self.xbox_face_aliases {3} else {2},
+            KeyCode::BTN_NORTH => if self.xbox_face_aliases {2} else {3},
             KeyCode::BTN_TL => 4,
             KeyCode::BTN_TR => 5,
             KeyCode::BTN_BACK | KeyCode::BTN_SELECT => 8,
@@ -465,9 +472,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamepad_regression_xpad_aliases_and_positional_drivers() {
-        for (xpad,x,y) in [(true,KeyCode::BTN_NORTH,KeyCode::BTN_WEST),(false,KeyCode::BTN_WEST,KeyCode::BTN_NORTH)] {
-            let mut sample=Sample::new(HashMap::new()); sample.xpad_face_buttons=xpad;
+    fn gamepad_regression_xbox_aliases_and_positional_drivers() {
+        for (xpad,vendor,product,x,y) in [
+            (true,0x045e,0x028e,KeyCode::BTN_NORTH,KeyCode::BTN_WEST),
+            (false,0x045e,0x0b13,KeyCode::BTN_NORTH,KeyCode::BTN_WEST),
+            (false,0x28de,0x11ff,KeyCode::BTN_NORTH,KeyCode::BTN_WEST),
+            (false,0x054c,0x09cc,KeyCode::BTN_WEST,KeyCode::BTN_NORTH),
+        ] {
+            let mut sample=Sample::new(HashMap::new()); sample.xbox_face_aliases=uses_xbox_face_aliases(xpad,vendor,product);
             let mut input=PadInput::new(); let now=Instant::now();
             for (key,expected) in [(x,PadAction::Options),(y,PadAction::Search),(KeyCode::BTN_EAST,PadAction::Back)] {
                 input.poll(&sample.frame,now,false); sample.key(key,true);

@@ -73,6 +73,26 @@ If Nexus reports a Microsoft Store device limit, review devices for the same acc
 
 ## Known issues
 
+### Nexus Backend fails to install on Fedora 45
+
+If Nexus Backend cannot be installed or verified on Fedora 45, install the OpenSSL 3 compatibility package:
+
+```sh
+sudo dnf install openssl3-libs
+```
+
+Quit and reopen Nexus Launcher to retry the backend installation.
+
+### Proton fails to initialize a game prefix on Fedora 45, Arch Linux, or Linux Mint 22.3
+
+If the launch log says `/lib/ld-linux.so.2: could not open`, install the 32-bit glibc package:
+
+- **Fedora 45:** `sudo dnf install glibc.i686`
+- **Arch Linux:** `sudo pacman -S lib32-glibc` (requires the `multilib` repository)
+- **Linux Mint 22.3:** `sudo apt update && sudo apt install libc6:i386`
+
+Then select **Play** again. You do not need to delete the prefix or reinstall the game.
+
 ### Store license could not be verified
 
 If a game you own or can play through a subscription shows a license error while downloading or when you select **Play**, open **Settings → Advanced → Store region**. **Neutral** uses your Linux locale, which may not match your Microsoft Store region. Enter the two-letter code for the region where you bought the PC edition or use your subscription, then save and retry. Examples: `DE` (Germany), `GB` (United Kingdom), `US` (United States).

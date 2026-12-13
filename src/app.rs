@@ -39,6 +39,9 @@ pub struct Options {
     pub request_close_ms: Option<u64>,
 }
 
+#[path = "app_window_mode.rs"]
+mod window_mode;
+
 pub fn parse_options() -> Result<Options, String> {
     let mut options = Options {
         profile: crate::app_paths::default_profile(),
@@ -209,6 +212,7 @@ struct ActivationLease{event:crate::native_instance::Activation,handled:bool,lau
 impl ActivationLease{fn new(event:crate::native_instance::Activation)->Self{Self{event,handled:false,launcher:false,owns_launch:false,request_id:None,seen_operation:false}}}
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let options = parse_options().map_err(|error| format!("{error}"))?;
+    let shortcut_only=options.launch_game;
     let scale_override = crate::core_settings::ui::startup_scale(&options.profile);
     let inherited_scale = std::env::var_os("SLINT_SCALE_FACTOR");
     // Set the backend override before acquiring the instance or creating
@@ -246,7 +250,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("[nexus] Could not register the AppImage icon: {}",error.kind());
         }
     }
-    if scale_override.is_some() {
+    let current_desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+    let session_desktop = std::env::var("XDG_SESSION_DESKTOP").ok();
+    if window_mode::start_fullscreen(current_desktop.as_deref(), session_desktop.as_deref(), options.screenshot.is_some()) {
+        // Let Gamescope choose the current output size (including docks with
+        // a different aspect ratio). Never show a fixed-size window first.
+        ui.window().set_fullscreen(true);
+    } else if scale_override.is_some() {
         // Magnify the contents, not the initial window footprint. A logical
         // size here would make the default window 2880x1800 at 200%.
         ui.window().set_size(slint::PhysicalSize::new(options.width.round() as u32, options.height.round() as u32));
@@ -278,8 +288,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (exit_tx, exit_rx) = std::sync::mpsc::channel::<(bool, Option<i32>)>();
     let has_child = child.is_some();
     let force_tx = child.map(|owned| crate::lifecycle::Lifecycle::watch_child(owned, exit_tx));
-    let activity: Rc<std::cell::Cell<bool>> = Rc::new(std::cell::Cell::new(true));
-    let visibility: Rc<std::cell::Cell<bool>> = Rc::new(std::cell::Cell::new(true));
+    let activity: Rc<std::cell::Cell<bool>> = Rc::new(std::cell::Cell::new(!shortcut_only));
+    let visibility: Rc<std::cell::Cell<bool>> = Rc::new(std::cell::Cell::new(!shortcut_only));
     ACTIVITY.with(|slot| slot.borrow_mut().replace(activity.clone()));
     VISIBILITY.with(|slot| slot.borrow_mut().replace(visibility.clone()));
     let recording_host: Rc<RefCell<std::rc::Weak<Host>>> = Rc::new(RefCell::new(std::rc::Weak::new()));
@@ -379,8 +389,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         component_restart_allowed: !isolated,
         hidden_to_tray: std::cell::Cell::new(false),
         shortcut_promoted: std::cell::Cell::new(false),
-        window_active: std::cell::Cell::new(true),
-        window_visible: std::cell::Cell::new(true),
+        window_active: std::cell::Cell::new(!shortcut_only),
+        window_visible: std::cell::Cell::new(!shortcut_only),
         wire: wire.clone(),
         lifecycle: RefCell::new(crate::lifecycle::Lifecycle::new()),
         expected_profile: connection::normalize(&profile),
@@ -446,8 +456,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let host_for_tick = host.clone();
     let pending_open_game = RefCell::new(if options.launch_game{None}else{options.open_game.clone()});
     let pending_launch_game=RefCell::new(if options.launch_game{options.open_game.clone()}else{None});
-    let startup_launch_request=RefCell::<Option<String>>::new(None);
-    let shortcut_only=options.launch_game;
+    let startup_launch_request=RefCell::<Option<(String,String)>>::new(None);
     let pending_open_product = RefCell::new(options.open_product.clone());
     let instance_for_tick=instance.clone();
     let activations=RefCell::new(Vec::<ActivationLease>::new());
@@ -501,7 +510,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     let mut lease=pending.remove(index);lease.event.complete(false);continue;
                 }
                 if lease.handled{
-                    if !lease.launcher&&!host_for_tick.has_child.get(){host_for_tick.show_launcher(&ui);let mut lease=pending.remove(index);lease.event.complete(false);continue;}
+                    if !lease.launcher&&!host_for_tick.has_child.get(){
+                        if let Some(game)=lease.event.request.game.as_deref(){host_for_tick.show_shortcut_failure(&ui,game,Some("The game could not be started."));}
+                        let mut lease=pending.remove(index);lease.event.complete(false);continue;
+                    }
                     if lease.launcher{
                         if active&&lease.event.request.steam.as_ref().is_some_and(|steam|Some(steam.game_id())==op_steam.as_deref()){
                             lease.request_id=op_request;lease.owns_launch=true;lease.seen_operation=true;
@@ -510,11 +522,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     if let Some(request)=&lease.request_id{
                         let result=host_for_tick.controller.borrow_mut().take_shortcut_launch_result(request);
-                        if result==Some(false){host_for_tick.shortcut_promoted.set(true);host_for_tick.show_launcher(&ui);let mut lease=pending.remove(index);lease.event.complete(false);continue;}
-                        if result==Some(true)&&lease.event.request.steam.is_none(){let mut lease=pending.remove(index);lease.event.complete(true);continue;}
+                        if let Some(Err(message))=&result{
+                            if let Some(game)=lease.event.request.game.as_deref(){host_for_tick.show_shortcut_failure(&ui,game,Some(message));}
+                            let mut lease=pending.remove(index);lease.event.complete(false);continue;
+                        }
+                        if matches!(result,Some(Ok(())))&&lease.event.request.steam.is_none(){let mut lease=pending.remove(index);lease.event.complete(true);continue;}
                         if Some(request)==op_request.as_ref(){
                             lease.seen_operation=true;
                             if matches!(status.as_str(),"complete"|"failed"|"cancelled"){
+                                if status=="failed"&&lease.owns_launch {
+                                    if let Some(game)=lease.event.request.game.as_deref(){host_for_tick.show_shortcut_failure(&ui,game,None);}
+                                }
                                 let success=status=="complete";let mut lease=pending.remove(index);lease.event.complete(success);continue;
                             }
                         }else if lease.seen_operation{
@@ -528,7 +546,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let connection=host_for_tick.connection.borrow().clone();
                 let needs_core=lease.event.request.game.is_some()||lease.event.request.product.is_some();
                 if needs_core&&(connection!=Connection::Ready||!host_for_tick.controller.borrow().has_snapshot()){
-                    if matches!(connection,Connection::Closed|Connection::Rejected){let mut lease=pending.remove(index);lease.event.complete(false);continue;}
+                    if matches!(connection,Connection::Closed|Connection::Rejected){
+                        if lease.event.request.launch {if let Some(game)=lease.event.request.game.as_deref(){host_for_tick.show_shortcut_failure(&ui,game,Some("The game could not be started."));}}
+                        let mut lease=pending.remove(index);lease.event.complete(false);continue;
+                    }
                     index+=1;continue;
                 }
                 if lease.event.request.launch{
@@ -540,13 +561,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                             if lease.event.request.steam.is_none(){let mut lease=pending.remove(index);lease.event.complete(true);continue;}
                             lease.handled=true;lease.owns_launch=false;lease.request_id=op_request;lease.seen_operation=true;index+=1;continue;
                         }
-                        host_for_tick.shortcut_promoted.set(true);host_for_tick.controller.borrow_mut().shortcut_error(&ui,"Another captured game session is already active.");host_for_tick.show_launcher(&ui);
+                        host_for_tick.show_shortcut_failure(&ui,game,Some("Another captured game session is already active."));
                         let mut lease=pending.remove(index);lease.event.complete(false);continue;
                     }
                     let launch=host_for_tick.controller.borrow_mut().launch_from_shortcut(&ui,&host_for_tick.wire,game,lease.event.request.steam.as_ref());
                     match launch{
-                        Ok(request)=>{if shortcut_only&&!host_for_tick.shortcut_promoted.get(){startup_launch_request.borrow_mut().replace(request.clone());}lease.request_id=Some(request);lease.handled=true;lease.owns_launch=true;index+=1;},
-                        Err(error)=>{host_for_tick.shortcut_promoted.set(true);host_for_tick.controller.borrow_mut().shortcut_error(&ui,&error);host_for_tick.show_launcher(&ui);let mut lease=pending.remove(index);lease.event.complete(false);},
+                        Ok(request)=>{if shortcut_only&&!host_for_tick.shortcut_promoted.get(){startup_launch_request.borrow_mut().replace((request.clone(),game.to_owned()));}lease.request_id=Some(request);lease.handled=true;lease.owns_launch=true;index+=1;},
+                        Err(error)=>{host_for_tick.show_shortcut_failure(&ui,game,Some(&error));let mut lease=pending.remove(index);lease.event.complete(false);},
                     }
                     continue;
                 }
@@ -564,7 +585,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if lease.launcher{index+=1;}else{let mut lease=pending.remove(index);lease.event.complete(true);}
             }
         }
-        let mut finish_shortcut=false;let mut show_shortcut=false;let show_profile;
+        let mut finish_shortcut=false;let mut show_failure=None;let show_profile;
         {
             let mut controller = host_for_tick.controller.borrow_mut();
             controller.retry_snapshot(&ui, &host_for_tick.wire);
@@ -613,19 +634,25 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             if !host_for_tick.close_requested.get()&&*host_for_tick.connection.borrow()==Connection::Ready&&controller.has_snapshot(){
                 if let Some(game)=pending_launch_game.borrow_mut().take(){
                     match controller.launch_from_shortcut(&ui,&host_for_tick.wire,&game,None){
-                        Ok(request)=>{startup_launch_request.borrow_mut().replace(request);},
-                        Err(error)=>{controller.shortcut_error(&ui,&error);show_shortcut=true;},
+                         Ok(request)=>{startup_launch_request.borrow_mut().replace((request,game));},
+                         Err(error)=>{show_failure=Some((game,Some(error)));},
                     }
                 }
                 let request=startup_launch_request.borrow().clone();
-                if let Some(request)=request{
-                    if controller.take_shortcut_launch_result(&request)==Some(false){startup_launch_request.borrow_mut().take();show_shortcut=true;}
+                if let Some((request,game))=request{
+                    if let Some(Err(error))=controller.take_shortcut_launch_result(&request){startup_launch_request.borrow_mut().take();show_failure=Some((game,Some(error)));}
                     else if let Some(op)=controller.snapshot().child("gameOperation").filter(|op|op.text("requestId")==Some(request.as_str())){
                         if op.text("status")==Some("complete"){
                             if !host_for_tick.shortcut_promoted.get()&&!crate::domain::snapshot::downloads(controller.snapshot()).iter().any(|task|task.active()){finish_shortcut=true;}
-                        }else if matches!(op.text("status"),Some("failed"|"cancelled")){startup_launch_request.borrow_mut().take();show_shortcut=true;}
+                        }else if matches!(op.text("status"),Some("failed"|"cancelled")){
+                            startup_launch_request.borrow_mut().take();
+                            if !host_for_tick.shortcut_promoted.get(){show_failure=Some((game,None));}
+                        }
                     }
                 }
+            } else if !host_for_tick.close_requested.get()&&matches!(*host_for_tick.connection.borrow(),Connection::Closed|Connection::Rejected){
+                let game=pending_launch_game.borrow_mut().take().or_else(|| startup_launch_request.borrow_mut().take().map(|(_,game)|game));
+                if let Some(game)=game{show_failure=Some((game,Some("The game could not be started.".into())));}
             }
             let connected = !host_for_tick.close_requested.get() && *host_for_tick.connection.borrow() == Connection::Ready;
             controller.advance_toast(&ui, std::time::Instant::now());
@@ -649,7 +676,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 controller.advance_notifications(&ui,&host_for_tick.wire,launcher_visible,launcher_foreground);
             }
         }
-        if show_shortcut || show_profile {host_for_tick.show_launcher(&ui);}
+        if let Some((game,message))=show_failure{host_for_tick.show_shortcut_failure(&ui,&game,message.as_deref());}
+        if show_profile {host_for_tick.show_launcher(&ui);}
         if finish_shortcut&&!host_for_tick.close_requested.get(){host_for_tick.request_close(&ui);}
     });
     std::mem::forget(tick);
@@ -837,10 +865,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     //  * the explicit force-exit control,
     //  * a close when this host owns no child at all (no work to finalize).
     //
-    // `ui.run()` used to perform the initial show; the persistent loop does not,
-    // so the window must be shown explicitly first (otherwise the program runs
-    // with no visible window and no timer dispatch).
-    ui.show()?;
+    // The persistent loop dispatches Core and activation timers even when a
+    // game shortcut does not show a window. Only reveal it if input is needed.
+    show_startup_window(&ui,shortcut_only)?;
     let result = slint::run_event_loop_until_quit().map(|()| ());
     host.keyboard.borrow_mut().finish();
     // Any remaining companion must settle after the event loop returns.
@@ -1085,9 +1112,22 @@ fn notification_window_state(ui: &App) -> (bool, bool) {
     }).unwrap_or((true, false))
 }
 
+fn show_startup_window(ui:&App,shortcut_only:bool)->Result<(),slint::PlatformError>{
+    if !shortcut_only {ui.show()?;}
+    Ok(())
+}
+
 impl Host {
+    fn show_shortcut_failure(&self,ui:&App,game:&str,message:Option<&str>){
+        self.shortcut_promoted.set(true);
+        self.controller.borrow_mut().reveal_shortcut_failure(ui,&self.wire,game,message);
+        self.show_launcher(ui);
+    }
     fn show_launcher(&self,ui:&App){
-        if ui.show().is_ok(){self.hidden_to_tray.set(false);self.window_visible.set(true);}
+        if ui.show().is_ok(){
+            self.hidden_to_tray.set(false);self.window_visible.set(true);
+            VISIBILITY.with(|slot|if let Some(v)=slot.borrow().as_ref(){v.set(true);});
+        }
         use slint::winit_030::WinitWindowAccessor as _;
         ui.window().with_winit_window(|window|{window.set_minimized(false);window.focus_window();});
         let _=ui.window().request_redraw();
@@ -1582,6 +1622,43 @@ mod tray_tests {
             keyboard: RefCell::default(), download_notices: RefCell::default(), cloud_notice: RefCell::default(), started: Instant::now(),
         };
         (Rc::new(host), requests)
+    }
+
+    #[test]
+    fn game_shortcut_window_stays_hidden_until_the_target_detail_is_needed() {
+        use serde_json::json;
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(FixturePlatform(window, Rc::new(Cell::new(Duration::ZERO))))).unwrap();
+        let ui=App::new().unwrap();
+        let (host,requests)=fixture_host(Connection::Ready);
+        show_startup_window(&ui,true).unwrap();
+        assert!(!ui.window().is_visible());
+        let mut controller=host.controller.borrow_mut();
+        controller.implemented.push("launch-game".into());
+        controller.apply_snapshot(&ui,&json!({"settings":{"firstRunCompleted":true},"games":[
+            {"id":"first","title":"Other game","installState":"ready","path":"/unexecuted"},
+            {"id":"target","title":"Shortcut game","installState":"ready","path":"/unexecuted"}
+        ]}));
+        let successful=controller.launch_from_shortcut(&ui,&host.wire,"target",None).unwrap();
+        let packet:serde_json::Value=serde_json::from_slice(&requests.try_recv().unwrap()[4..]).unwrap();
+        assert_eq!(packet["args"],json!(["target"]));
+        controller.response(&ui,&host.wire,&successful,true,&json!({}),None);
+        assert_eq!(controller.take_shortcut_launch_result(&successful),Some(Ok(())));
+        assert!(!ui.window().is_visible());
+        assert!(!ui.get_detail_open());
+
+        show_startup_window(&ui,false).unwrap();
+        assert!(ui.window().is_visible());
+        controller.open_game_detail(&ui,&host.wire,"first");
+        assert_eq!(ui.get_detail_title(),"Other game");
+        let failed=controller.launch_from_shortcut(&ui,&host.wire,"target",None).unwrap();
+        controller.response(&ui,&host.wire,&failed,false,&json!({}),Some(&json!({"message":"Fixture launch failure"})));
+        let error=controller.take_shortcut_launch_result(&failed).unwrap().unwrap_err();
+        drop(controller);
+        host.show_shortcut_failure(&ui,"target",Some(&error));
+        assert!(ui.window().is_visible()&&ui.get_detail_open());
+        assert_eq!(ui.get_detail_title(),"Shortcut game");
+        assert_eq!(ui.get_detail_problem(),"Fixture launch failure");
     }
 
     #[test]

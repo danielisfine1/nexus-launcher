@@ -4227,6 +4227,124 @@ fn compiled_prepared_checkpoint_delete_is_immediate_and_rejects_stale_confirmati
 }
 
 #[test]
+fn store_detail_pad_primary_and_metadata_survive_a_busy_store_read() {
+    use crate::input::PadAction;
+    use serde_json::{json, Value};
+    use slint::Model;
+    const PRODUCT: &str = "AAA000000001";
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform { window: window.clone(), clock: clock.clone() })).unwrap();
+    let ui = crate::generated::App::new().unwrap();
+    ui.set_booting(false);
+    window.set_size(PhysicalSize::new(1280, 900));
+    ui.show().unwrap();
+    let ctrl = Rc::new(RefCell::new(Controller::new(crate::i18n::Lang::new("en"))));
+    let (wire, frames) = crate::wire::Wire::capturing_for_tests();
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let out = reports.clone();
+    ui.global::<crate::generated::Focus>().on_publish(move |generation,id,layer,x,y,width,height,enabled| {
+        out.borrow_mut().push(FocusRectDto {generation,id,layer,x,y,width,height,enabled});
+    });
+    let c = ctrl.clone(); let weak = ui.as_weak(); let w = wire.clone();
+    ui.on_intent(move |action,target,value| {
+        if crate::scene_input::intent_allowed() { if let Some(ui) = weak.upgrade() {
+            c.borrow_mut().intent(&ui,&w,"detail-fixture",&crate::domain::connection::Connection::Ready,&action,&target,&value);
+        }}
+    });
+    let c = ctrl.clone(); let weak = ui.as_weak();
+    ui.global::<crate::generated::Focus>().on_request(move |id,_| {
+        if crate::scene_input::focus_requested(id) {
+            if let Some(ui) = weak.upgrade() { c.borrow_mut().focus_moved(&ui,id); }
+        }
+    });
+    let mut pixels = vec![Rgb8Pixel::default(); 1280*900];
+    let mut draw = || {
+        for _ in 0..4 {
+            clock.set(clock.get()+Duration::from_millis(20));
+            slint::platform::update_timers_and_animations();
+            window.draw_if_needed(|r| { r.render(&mut pixels,1280); });
+            let mut c = ctrl.borrow_mut();
+            for rect in reports.borrow_mut().drain(..) { c.publish_geometry(rect); }
+            c.flush_geometry();
+        }
+    };
+    let take = || serde_json::from_slice::<Value>(&frames.try_recv().expect("fixture request")[4..]).unwrap();
+    let answer = |request:&Value, result:Value, error:Option<Value>| {
+        let id = request["id"].as_str().unwrap();
+        wire.complete_request(id);
+        ctrl.borrow_mut().response(&ui,&wire,id,error.is_none(),&result,error.as_ref());
+    };
+    let mut snapshot = json!({"settings":{"firstRunCompleted":true,"market":"US"},"auth":{"stored":true,"username":"inert"},"credentialStore":{"provider":"portable"},"portablePlay":true});
+    {
+        let mut c = ctrl.borrow_mut();
+        c.implemented.extend(["account-library","game-details","store-access","install-plan","start-install","launch-game","cancel-game"].map(str::to_owned));
+        c.input_mode_changed(&ui,true);
+        c.apply_snapshot(&ui,&snapshot);
+        c.page = "store".into();
+        c.store.browse = Some(crate::domain::json::Json::from_value(&json!({"products":[
+            {"productId":PRODUCT,"title":"Fixture Store game","installability":"supported",
+             "description":"Description from the Store card","screenshots":["fixture://screenshot"]}
+        ]})));
+        c.paint(&ui);
+        c.request_store_access(&ui,&wire,&[PRODUCT.to_owned()]);
+    }
+    let proof = take();
+    assert_eq!(proof["method"],"store-access");
+    answer(&proof,json!({"account":"inert","configuredMarket":"US","expiresAtMs":chrono::Utc::now().timestamp_millis()+30000,"accessByProductId":{(PRODUCT):"owned"}}),None);
+    let activate_card = |expected| {
+        let card = ui.get_store_rows().row_data(0).unwrap().cards.row_data(0).unwrap();
+        let rect = {
+            let mut c = ctrl.borrow_mut();
+            c.focus_moved(&ui,card.focus_id);
+            let Some(UiInput::Activate(id,generation)) = c.pad_action(&ui,&wire,PadAction::Accept) else { panic!("card should accept pad input") };
+            c.activation_rect(id,generation,&ui).expect("live Store card")
+        };
+        crate::app::activate_scene_control(&ui,card.focus_id,rect);
+        assert_eq!(ctrl.borrow().focused,expected,"seed the initial target before geometry arrives");
+    };
+    draw(); activate_card(7210); draw();
+    assert!(ui.get_detail_play_enabled());
+    assert_eq!(ui.get_detail_play_mode(),"install");
+    assert_eq!(ctrl.borrow().focused,7210);
+    let first = take();
+    assert_eq!(first["method"],"game-details");
+    assert_eq!(first["args"],json!([{"productId":PRODUCT,"scope":"public-store"}]));
+    answer(&first,Value::Null,Some(json!({"code":"CATALOG_BUSY","retryable":true})));
+    assert_eq!(ui.get_detail_description(),"Description from the Store card");
+    assert_eq!(ctrl.borrow().detail_gallery(),["fixture://screenshot"]);
+    assert!(ui.get_detail_metadata_loading());
+    // Choosing another control owns selection, even when the delayed read repaints.
+    draw(); ctrl.borrow_mut().focus_moved(&ui,7200);
+    std::thread::sleep(Duration::from_millis(1220));
+    ctrl.borrow_mut().frame(&ui,&wire);
+    let retry = take();
+    assert_eq!(retry["args"],first["args"]);
+    answer(&retry,json!({"productId":PRODUCT,"description":"Full Store description","screenshots":["fixture://full"]}),None);
+    draw();
+    assert_eq!(ctrl.borrow().focused,7200);
+    assert_eq!(ui.get_detail_description(),"Full Store description");
+    assert_eq!(ctrl.borrow().detail_gallery(),["fixture://full"]);
+    assert!(!ui.get_detail_metadata_loading());
+
+    ctrl.borrow_mut().pad_action(&ui,&wire,PadAction::Back);
+    snapshot["games"] = json!([{"id":"installed-fixture","storeId":PRODUCT,"title":"Fixture Store game","path":"/inert/game","installState":"ready"}]);
+    ctrl.borrow_mut().apply_snapshot(&ui,&snapshot);
+    draw(); activate_card(7210); draw();
+    assert_eq!(ui.get_detail_play_mode(),"play");
+    assert_eq!(ctrl.borrow().focused,7210);
+    assert!(ctrl.borrow().registry.rect(7210).is_some());
+
+    ctrl.borrow_mut().pad_action(&ui,&wire,PadAction::Back);
+    snapshot["gameOperation"] = json!({"gameId":"installed-fixture","status":"running"});
+    ctrl.borrow_mut().apply_snapshot(&ui,&snapshot);
+    draw(); activate_card(7200); draw();
+    assert_eq!(ui.get_detail_play_mode(),"stop");
+    assert!(ui.get_detail_play_enabled());
+    assert_eq!(ctrl.borrow().focused,7200,"never default to stopping a running game");
+}
+
+#[test]
 fn library_install_pointer_and_pad_work_through_both_steps_and_pending_plan() {
     use crate::controller::UiInput;
     use crate::input::{Direction,PadAction};

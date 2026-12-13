@@ -1113,9 +1113,7 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
     }
     let game = snapshot::game(&snapshot, &detail.id);
     let metadata = detail.metadata.clone().unwrap_or(Json::Null);
-    let product = if detail.kind != "catalog" { None } else if detail.back_to == "library" {
-        ctrl.library_product(&detail.product_id).cloned()
-    } else { ctrl.store_product(&detail.product_id) };
+    let product = ctrl.detail_catalog_product().cloned();
 
     let title = metadata.text("title").map(str::to_string)
         .or_else(|| game.as_ref().map(|game| game.title.clone()))
@@ -1162,7 +1160,9 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
     ui.set_detail_manage_label(t.t("ui.manage_5a23444").into());
     ui.set_detail_store_label(t.t("ui.store_page_9c667df").into());
     ui.set_detail_about_expanded(detail.about_expanded);
-    ui.set_detail_description(metadata.text("description").unwrap_or("").to_string().into());
+    let description = metadata.text("description").filter(|text| !text.trim().is_empty())
+        .or_else(|| product.as_ref().and_then(|row| row.text("description")));
+    ui.set_detail_description(description.unwrap_or("").into());
     let vc = ctrl.detail_vc_hint();
     ui.set_detail_compatibility_note(Default::default());
     let launch_note = if game.as_ref().is_some_and(|game| game.ready()) {
