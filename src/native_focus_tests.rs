@@ -1885,6 +1885,73 @@ fn home_recent_primary_plays_only_the_exact_installed_game() {
 }
 
 #[test]
+fn home_recent_detail_reads_activity_and_previews_install_for_verified_product() {
+    use crate::domain::connection::Connection;
+    use serde_json::{json, Value};
+    use slint::Model;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform { window, clock })).unwrap();
+    let ui = crate::generated::App::new().unwrap();
+    let mut c = Controller::new(crate::i18n::Lang::new("en"));
+    c.implemented.extend(["xbox-social-people", "catalog-search", "game-details"].map(str::to_owned));
+    let product = "AAA000000001";
+    let base = "AAA000000002";
+    let mut state = json!({"settings":{"firstRunCompleted":true,"market":"CZ"},
+        "auth":{"stored":true,"username":"fixture-store","player":"fixture-player"},
+        "credentialStore":{"provider":"portable"},"games":[],"downloads":[]});
+    c.apply_snapshot(&ui, &state);
+    let (wire, frames) = crate::wire::Wire::capturing_for_tests();
+    let next = |method: &str| -> Value {
+        let frame: Value = serde_json::from_slice(&frames.try_recv().expect(method)[4..]).unwrap();
+        assert_eq!(frame["method"], method);
+        frame
+    };
+    let answer = |c: &mut Controller, request: &Value, response: &Value| {
+        let id = request["id"].as_str().unwrap();
+        wire.complete_request(id);
+        c.response(&ui, &wire, id, true, response, None);
+    };
+    let activate = |c: &mut Controller, action: &str, target: &str, value: &str| {
+        c.intent(&ui, &wire, "fixture", &Connection::Ready, action, target, value);
+    };
+    c.initial(&ui, &wire);
+    answer(&mut c, &next("xbox-social-people"), &json!({"items":[{"titleId":"42","name":"Fixture title","lastPlayed":"2026-12-10T18:27:00Z"}]}));
+    answer(&mut c, &next("catalog-search"), &json!({"xboxTitleId":"42","productId":product}));
+    c.implemented.extend(["account-library", "store-access", "install-plan", "start-install", "game-activity"].map(str::to_owned));
+    activate(&mut c, "home-featured-open", &ui.get_home_spotlight_action().row_data(0).unwrap(), "");
+    assert_eq!(c.detail.back_to, "home");
+    let detail = next("game-details");
+    assert_eq!(detail["args"], json!([{"productId":product,"scope":"public-store"}]));
+    let activity = next("game-activity");
+    assert_eq!(activity["args"], json!([{"productId":product},false]));
+    answer(&mut c, &activity, &json!({"status":"available","minutesPlayed":91,"lastPlayed":"2026-12-10T18:27:00Z"}));
+    assert_eq!(ui.get_detail_last_played_label(), "Last played");
+    assert_eq!(ui.get_detail_activity_value(), "1 h 31 min");
+    let metadata = json!({"productId":product,"title":"Fixture title","installability":"supported",
+        "packageFormat":"MSIXVC","installProductId":base,"includedWith":"Game Pass"});
+    answer(&mut c, &detail, &metadata);
+    assert!(c.store_product(product).is_none());
+    assert!(!ui.get_detail_play_enabled(), "history and package metadata are not a licence");
+    activate(&mut c, "detail-play", "", "");
+    assert!(frames.try_recv().is_err());
+    let ids = c.visible_store_products(&ui);
+    c.request_store_access(&ui, &wire, &ids);
+    answer(&mut c, &next("store-access"), &json!({"account":"fixture-store","configuredMarket":"CZ",
+        "expiresAtMs":chrono::Utc::now().timestamp_millis()+60000,"accessByProductId":{(product):"owned"}}));
+    assert_eq!(c.product_access(product).as_deref(), Some("owned"));
+    assert!(ui.get_detail_play_visible() && ui.get_detail_play_enabled());
+    state["downloads"] = json!([{"id":"fixture-task","productId":base,"status":"queued"}]);
+    c.apply_snapshot(&ui, &state);
+    assert!(!ui.get_detail_play_enabled(), "respect an existing download for the base included by this offer");
+    state["downloads"] = json!([]);
+    c.apply_snapshot(&ui, &state);
+    activate(&mut c, "detail-play", "", "");
+    assert_eq!(next("install-plan")["args"], json!([product]));
+    assert!(frames.try_recv().is_err(), "request only a package preview, not a download");
+}
+
+#[test]
 fn fast_surface_social_shows_startup_friends_before_open_refresh_finishes() {
     use serde_json::{json,Value};
     let window=MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);

@@ -4670,9 +4670,12 @@ impl Controller {
                 product_id: product_id.clone(),
                 metadata: Some(Json::from_value(&json!({"title":game.title}))),
                 back_to: "home".into(),
+                xbox_auto_read: true,
                 ..DetailState::default()
             };
             self.detail_load_metadata(ui, wire);
+            self.detail_load_activity(ui, wire, false);
+            self.detail_load_achievements(ui, wire, false);
             self.paint(ui);
         } else if self.implemented("catalog-search") {
             self.navigate(ui, "store");
@@ -5754,11 +5757,21 @@ impl Controller {
             else { matches!(self.product_access(&self.detail.product_id).as_deref(), Some("owned" | "gamepass")) || self.detail_bundle_install() || self.detail_subscription_base().is_some() }
     }
 
+    fn home_detail_package_metadata(&self) -> Option<&Json> {
+        // Recently played can open a product that isn't in a Store feed yet.
+        // The exact detail reply describes its package, not account access.
+        self.detail.metadata.as_ref().filter(|row| self.detail.back_to == "home"
+            && row.text("productId") == Some(self.detail.product_id.as_str())
+            && matches!(row.text("installability"), Some("supported" | "unknown" | "unsupported")))
+    }
+
     pub fn detail_install_queued(&self) -> bool {
         let product = if self.detail.back_to == "library" { self.library_product(&self.detail.product_id).cloned() }
             else { self.store_product(&self.detail.product_id) };
         let base = self.detail_subscription_base().or_else(||product.as_ref().and_then(|product| product.text("installProductId")));
         snapshot::product_install_queued(&self.snapshot, &self.detail.product_id, base)
+            || self.home_detail_package_metadata().and_then(|row| row.text("installProductId"))
+                .is_some_and(|id| snapshot::product_install_queued(&self.snapshot, id, None))
     }
 
     pub fn install_controls_available(&self) -> bool {
@@ -5790,6 +5803,9 @@ impl Controller {
             || self.detail_subscription_base().is_some_and(|base|snapshot::games(&self.snapshot).iter().any(|game|game.matches_product(base))) { return false; }
         if self.detail.back_to == "library" {
             return self.library_product(&self.detail.product_id).is_some_and(|product| self.library_can_preview_package(product));
+        }
+        if let Some(product) = self.home_detail_package_metadata() {
+            return matches!(product.text("installability"), Some("supported" | "unknown"));
         }
         self.store_product(&self.detail.product_id).as_ref().is_some_and(|product|matches!(product.text("installability"),Some("supported"|"unknown")))
     }
