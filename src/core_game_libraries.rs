@@ -765,6 +765,7 @@ mod tests {
     #[test]
     fn external_library_policy_still_rejects_foreign_owners_and_symlinks() {
         let profile = tempfile::tempdir().unwrap();
+        fs::set_permissions(profile.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let library = tempfile::tempdir().unwrap();
         let alias = tempfile::tempdir().unwrap();
         let lease = File::open(profile.path()).unwrap();

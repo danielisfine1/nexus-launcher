@@ -715,6 +715,7 @@ mod tests {
         assert!(target_filesystem(&parent, owner).is_err());
         assert!(outside.path().read_dir().unwrap().next().is_none());
         let another = tempfile::tempdir().unwrap();
+        fs::set_permissions(another.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let parent = File::open(another.path()).unwrap();
         let games = another.path().join("Games");
         fs::DirBuilder::new().mode(0o700).create(&games).unwrap();
