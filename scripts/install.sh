@@ -43,10 +43,10 @@ fi
 
 absolute() { [[ $1 == /* && $1 != / && $1 != *[[:cntrl:]]* && $(realpath -ms -- "$1") == "$1" ]]; }
 safe_dir() {
-    local mode
+    local mode forbidden=${2:-022}
     absolute "$1" && [[ $(realpath -m -- "$1") == "$1" && -d $1 && -O $1 && ! -L $1 ]] || return 1
     mode=$(stat -c '%a' -- "$1") || return 1
-    (( (8#$mode & 8#022) == 0 ))
+    (( (8#$mode & 8#$forbidden) == 0 ))
 }
 safe_home_chain() {
     local path=$HOME uid mode
@@ -115,9 +115,27 @@ command -v flock >/dev/null || die 'flock (util-linux) is required.'
 exec {lock}< "$dir"
 flock -x "$lock"
 [[ $dir -ef /proc/$$/fd/$lock ]] || die 'The installation directory changed. Please retry.'
-safe_dir "$parent" && safe_dir "$dir" || die 'The installation directory changed. Please retry.'
-if [[ $parent == "$standard" ]]; then
-    safe_dir "$HOME/.local" || die 'The existing installation is below a group-writable .local directory. Nothing was changed.'
+shared_uninstall=0
+if [[ $action == uninstall && $parent == "$standard" ]] && { ! safe_dir "$HOME/.local" || ! safe_dir "$parent"; }; then
+    safe_dir "$HOME/.local" 002 && safe_dir "$parent" 002 && safe_dir "$dir" \
+        || die 'The installation directory is not an owned, safe directory.'
+    shared_uninstall=1
+else
+    safe_dir "$parent" && safe_dir "$dir" || die 'The installation directory changed. Please retry.'
+    if [[ $parent == "$standard" ]]; then
+        safe_dir "$HOME/.local" || die 'The existing installation is below a group-writable .local directory. Nothing was changed.'
+    fi
+fi
+installed_image=$image
+if (( shared_uninstall )); then
+    # Unlink only managed files inside the directory we actually opened and
+    # locked, not another directory swapped in via its group-writable parent.
+    pinned=/proc/$$/fd/$lock
+    [[ $dir -ef $pinned && -O $pinned ]] && mode=$(stat -Lc '%a' -- "$pinned") \
+        && (( (8#$mode & 8#022) == 0 )) || die 'The installation directory changed. Please retry.'
+    dir=$pinned
+    image=$dir/$asset
+    receipt=$dir/.installer-receipt-v1
 fi
 
 initial=1
@@ -153,16 +171,30 @@ if path_exists "$image"; then
 fi
 
 menu_entry() {
-    printf '[Desktop Entry]\nType=Application\nName=Nexus Launcher\nExec="%s"\nIcon=applications-games\nTerminal=false\nCategories=Game;\nStartupWMClass=org.xodusgaming.nexus\nX-Nexus-AppImage-Installer=true\n' "$image"
+    printf '[Desktop Entry]\nType=Application\nName=Nexus Launcher\nExec="%s"\nIcon=applications-games\nTerminal=false\nCategories=Game;\nStartupWMClass=org.xodusgaming.nexus\nX-Nexus-AppImage-Installer=true\n' "$installed_image"
 }
 manage_menu() {
-    case $image in
+    case $installed_image in
         *['\"`$%']*) printf 'Desktop entry skipped for this installation path. Open the AppImage directly.\n' >&2; return ;;
     esac
     if [[ $action != uninstall ]]; then
         [[ $(realpath -m -- "$applications") == "$applications" ]] && mkdir -p -- "$applications" || return
     fi
     safe_dir "$applications" || return 0
+    if (( shared_uninstall )); then
+        local apps_fd apps mode
+        exec {apps_fd}< "$applications" || return 0
+        apps=/proc/$$/fd/$apps_fd
+        if [[ $applications -ef $apps && -O $apps ]] && mode=$(stat -Lc '%a' -- "$apps") \
+            && (( (8#$mode & 8#022) == 0 )); then
+            local desktop=$apps/$desktop_name
+            if safe_file "$desktop" && (( $(stat -c '%s' -- "$desktop") <= 8192 )) && cmp -s -- "$desktop" <(menu_entry); then
+                rm -- "$desktop"
+            fi
+        fi
+        exec {apps_fd}<&-
+        return 0
+    fi
     if path_exists "$desktop"; then
         if safe_file "$desktop" && (( $(stat -c '%s' -- "$desktop") <= 8192 )) && cmp -s -- "$desktop" <(menu_entry); then
             if [[ $action == uninstall ]]; then rm -- "$desktop"; fi
@@ -190,7 +222,7 @@ if [[ $action == uninstall ]]; then
     entries=("$dir"/*)
     if (( ${#entries[@]} == 1 )) && [[ ${entries[0]} == "$receipt" ]]; then
         rm -- "$receipt"
-        rmdir -- "$dir"
+        if (( ! shared_uninstall )); then rmdir -- "$dir"; fi
     fi
     printf 'Nexus Launcher removed. Games, saves, runtimes and settings were kept.\n'
     exit 0
