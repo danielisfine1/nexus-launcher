@@ -3946,7 +3946,7 @@ fn saved_data_offer_is_automatic_after_setup_once_per_process() {
         if eligible {
             c.intent(&ui,&wire,"fixture",&crate::domain::connection::Connection::Ready,"dialog-cancel","","");
             let dismissal:Value=serde_json::from_slice(&frames.try_recv().unwrap()[4..]).unwrap();
-            assert_eq!(dismissal["method"],"dismiss-save-import");assert_eq!(dismissal["args"],json!([]));
+            assert_eq!(dismissal["method"],"dismiss-save-import");assert_eq!(dismissal["args"],json!(["inert"]));
         }
         c.frame(&ui,&wire);
         assert!(frames.try_recv().is_err());assert!(c.dialog.is_none());
@@ -3988,12 +3988,54 @@ fn saved_data_offer_confirms_exact_review_and_reports_deferred_activation() {
             let error=json!({"message":"Fixture refusal"});
             c.response(&ui,&wire,id,false,&Value::Null,Some(&error));
             assert_eq!(ui.get_dialog_title(),"Import did not finish");
-            assert!(ui.get_dialog_detail().contains("Restart Nexus to review the saved data again."));
+            assert!(ui.get_dialog_detail().contains("Settings → Advanced → Import saved data"));
         }
         c.intent(&ui,&wire,"fixture",ready,"dialog-cancel","","");
         c.frame(&ui,&wire);
         assert!(frames.try_recv().is_err());assert!(c.dialog.is_none());
     }
+}
+
+#[test]
+fn settings_manual_saved_data_preview_works_after_dismissal_and_requires_confirmation() {
+    use serde_json::{json, Value};
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform { window, clock })).unwrap();
+    let ui = crate::generated::App::new().unwrap();
+    let (wire, frames) = crate::wire::Wire::capturing_for_tests();
+    let mut controller = Controller::new(crate::i18n::Lang::new("en"));
+    controller.page = "settings".into();
+    controller.implemented.extend(["preview-save-import", "dismiss-save-import", "apply-save-import"].map(str::to_owned));
+    ui.set_booting(false);
+    controller.apply_snapshot(&ui, &json!({"settings":{"firstRunCompleted":true},"saveImportOfferDismissed":true,"games":[]}));
+    ui.set_booting(false);
+    controller.paint(&ui);
+    assert!(ui.get_settings_save_import_visible() && ui.get_settings_save_import_enabled());
+    controller.frame(&ui, &wire);
+    assert!(frames.try_recv().is_err(), "dismissal still stops automatic scans");
+    let ready = &crate::domain::connection::Connection::Ready;
+    let request = || serde_json::from_slice::<Value>(&frames.try_recv().unwrap()[4..]).unwrap();
+    for (count, token) in [(0, "empty"), (1, "manual-review")] {
+        controller.intent(&ui, &wire, "fixture", ready, "settings-save-import", "", "");
+        let preview = request();
+        assert_eq!(preview["method"], "preview-save-import");
+        assert_eq!(preview["args"], json!([false]));
+        assert!(!ui.get_settings_save_import_enabled());
+        let id = preview["id"].as_str().unwrap();
+        wire.complete_request(id);
+        controller.response(&ui, &wire, id, true, &json!({"gameCount":count,"review":token,"destination":"/fixture/compatdata"}), None);
+        assert!(frames.try_recv().is_err(), "preview alone must never start copying");
+        if count == 0 {
+            assert!(controller.dialog.is_none());
+            assert!(ui.get_toast_message().contains("No saved data eligible for import"));
+        }
+    }
+    assert_eq!(controller.dialog.as_ref().map(|d| d.kind.as_str()), Some("save-import-preview"));
+    controller.intent(&ui, &wire, "fixture", ready, "dialog-confirm", "stale-token", "");
+    let apply = request();
+    assert_eq!(apply["method"], "apply-save-import");
+    assert_eq!(apply["args"], json!(["manual-review"]));
 }
 
 #[test]

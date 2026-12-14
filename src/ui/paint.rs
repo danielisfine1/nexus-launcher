@@ -2015,6 +2015,14 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     ui.set_settings_runtime_families(sync_control_rows(ui.get_settings_runtime_families(),families,|a,b|
         a.id == b.id && a.install_label == b.install_label));
     ui.set_settings_storage_title(t.text_cs("Advanced", "Pokročilé").into());
+    ui.set_settings_save_import_visible(ctrl.implemented(crate::core_save_import::PREVIEW)
+        && ctrl.implemented(crate::core_save_import::APPLY));
+    ui.set_settings_save_import_enabled(ctrl.can_review_save_import() && !ui.get_booting());
+    ui.set_settings_save_import_label(t.text_cs("Import saved data", "Importovat uložená data").into());
+    ui.set_settings_save_import_help(t.text_cs(
+        "Check for saves from the previous Electron launcher before copying anything.",
+        "Najde uložená data z předchozího launcheru v Electronu. Než se cokoli zkopíruje, zobrazí se náhled.",
+    ).into());
     ui.set_settings_install_root_label(t.t("ui.default_game_location_5e830cb").into());
     ui.set_settings_market_label(t.text_cs("Store region", "Region obchodu").into());
     ui.set_settings_market_help(t.text_cs("Controls which Microsoft Store catalog Nexus uses. Keep neutral unless you need a specific region, such as US or GB (UK).", "Určuje katalog Microsoft Store. Nech neutral, pokud nepotřebuješ konkrétní region, třeba US nebo GB (Spojené království).").into());

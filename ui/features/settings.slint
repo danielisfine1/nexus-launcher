@@ -184,6 +184,11 @@ export component SettingsPage inherits Rectangle {
     in property <string> libraries-help;
     callback library-action(string, string);
     in property <string> storage-title;
+    in property <bool> save-import-visible;
+    in property <bool> save-import-enabled;
+    in property <string> save-import-label;
+    in property <string> save-import-help;
+    callback save-import-clicked;
     in property <string> install-root-label;
     in property <string> market-label;
     in property <string> market-help;
@@ -997,6 +1002,18 @@ export component SettingsPage inherits Rectangle {
                         HorizontalLayout {
                             alignment: end;
                             PrimaryButton { label: root.save; enabled: !root.busy && root.parallel-valid && (!root.market-only || root.market-save-enabled); focus-id: 6180; clicked => { root.save-storage(); } }
+                        }
+                    }
+                    if root.save-import-visible: Rectangle { height: 1px; background: Tokens.line; }
+                    if root.save-import-visible: VerticalLayout {
+                        spacing: 8px;
+                        Text { text: root.save-import-help; color: Tokens.muted; font-size: 12px; wrap: word-wrap; }
+                        HorizontalLayout {
+                            alignment: start;
+                            SecondaryButton {
+                                label: root.save-import-label; enabled: root.save-import-enabled;
+                                focus-id: 6199; clicked => { root.save-import-clicked(); }
+                            }
                         }
                     }
                     Rectangle { height: 1px; background: Tokens.line; }

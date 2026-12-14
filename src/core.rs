@@ -467,11 +467,12 @@ fn read_launcher_request<R:Read>(input:&mut R)->Result<Value,WireError>{
  }
  Ok(value)
 }
-fn automatic_save_import_preview(args: &[Value], already_checked: bool) -> io::Result<()> {
-    if already_checked || !matches!(args, [Value::Bool(true)]) {
-        return Err(invalid("Invalid saved-data discovery request."));
+fn save_import_preview_mode(args: &[Value], already_checked: bool, dismissed: bool) -> io::Result<bool> {
+    match args {
+        [Value::Bool(false)] => Ok(false),
+        [Value::Bool(true)] if !already_checked && !dismissed => Ok(true),
+        _ => Err(invalid("Invalid saved-data discovery request.")),
     }
-    Ok(())
 }
 
 fn auto_steam_install<'a>(snapshot:&Value,notice:&'a Value)->Option<(&'a str,&'a str)> {
@@ -1427,22 +1428,28 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 if data["settings"]["firstRunCompleted"]!=true || login.is_some() {
                     return Err(invalid("Complete first-time setup before importing saved data."));
                 }
-                if data["saveImportOfferDismissed"]==true {
-                    return Err(invalid("The saved-data offer has already been resolved."));
-                }
+                let dismissed = data["saveImportOfferDismissed"] == true;
                 if operation==SAVE_PREVIEW {
                     // Discovery is read-only, so initial offline probes may overlap it.
-                    automatic_save_import_preview(values,save_import_checked)?;
+                    let automatic = save_import_preview_mode(values, save_import_checked, dismissed)?;
                     save_import.start(profile,id,operation,values)?;
-                    save_import_checked=true;
+                    save_import_checked |= automatic;
                     return Ok(None);
                 }
-                if operation==SAVE_DISMISS && values.is_empty() && save_import.reviewed.is_some() {
-                    let result=save_data::dismiss(profile)?;
-                    save_import.reviewed=None;
-                    data["saveImportOfferDismissed"]=true.into();return Ok(Some(result));
+                if operation==SAVE_DISMISS {
+                    let automatic = save_import.review_mode(values)?;
+                    let result = if automatic && !dismissed {
+                        let result = save_data::dismiss(profile)?;
+                        data["saveImportOfferDismissed"] = true.into();
+                        result
+                    } else { json!({"dismissed":true}) };
+                    save_import.clear_review();
+                    return Ok(Some(result));
                 }
                 if operation!=SAVE_APPLY{return Err(invalid("Invalid saved-data request."));}
+                if dismissed && save_import.review_mode(values)? {
+                    return Err(invalid("The automatic saved-data offer has already been resolved. Open Settings to review it again."));
+                }
                 if play.is_some()||launching.is_some()||install.is_some()||vc.is_some()||components.applying()||runtime_import.busy()
                     ||content.busy()||steam.busy()||offline_check.is_some()||offline_accounts.pending()||runtime_probe.is_some()||vc_probe.busy()||update_preview.busy()||game_updates.is_some()||cancel_download.is_some() {
                     return Err(invalid("Finish the active game or launcher operation before importing saved data."));
@@ -2952,11 +2959,13 @@ mod save_import_offer_tests {
     }
 
     #[test]
-    fn automatic_save_import_preview_rejects_manual_and_repeat_requests() {
-        assert!(automatic_save_import_preview(&[json!(true)], false).is_ok());
-        assert!(automatic_save_import_preview(&[json!(true)], true).is_err());
-        for invalid in [vec![], vec![json!(false)], vec![json!("true")], vec![json!(true), json!(true)]] {
-            assert!(automatic_save_import_preview(&invalid, false).is_err());
+    fn save_import_preview_distinguishes_manual_from_automatic_admission() {
+        assert!(save_import_preview_mode(&[json!(true)], false, false).unwrap());
+        assert!(save_import_preview_mode(&[json!(true)], true, false).is_err());
+        assert!(save_import_preview_mode(&[json!(true)], false, true).is_err());
+        assert!(!save_import_preview_mode(&[json!(false)], true, true).unwrap());
+        for invalid in [vec![], vec![json!("true")], vec![json!(true), json!(true)]] {
+            assert!(save_import_preview_mode(&invalid, false, false).is_err());
         }
     }
 }

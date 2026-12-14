@@ -354,7 +354,8 @@ pub struct Controller {
     pub paint_count: u32,
     pub menu: Option<MenuState>,
     pub dialog: Option<DialogState>,
-    save_import_checked: bool,
+    save_import_attempts: u8,
+    save_import_retry_at: Option<std::time::Instant>,
     save_import_offer: Option<Value>,
     pub(crate) save_import_path: String,
     pub game_settings: Option<GameSettingsDraft>,
@@ -908,7 +909,8 @@ impl Controller {
             paint_count: 0,
             menu: None,
             dialog: None,
-            save_import_checked: false,
+            save_import_attempts: 0,
+            save_import_retry_at: None,
             save_import_offer: None,
             save_import_path: String::new(),
             game_settings: None,
@@ -1061,9 +1063,12 @@ impl Controller {
             && self.dialog.is_none() && self.picker.is_none() && !self.detail.open && !ui.get_booting() {
             if let Some(offer)=self.save_import_offer.take() {
                 self.show_save_import(ui,&offer);
-            } else if !self.save_import_checked {
-                // A failed or interrupted import can be offered again next time Nexus opens.
-                self.save_import_checked = true;
+            } else if self.save_import_attempts < 2
+                && self.save_import_retry_at.is_none_or(|at| std::time::Instant::now() >= at) {
+                // Retry a request that could not be dispatched, once, without
+                // retrying a completed scan that simply found nothing to offer.
+                self.save_import_attempts += 1;
+                self.save_import_retry_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
                 let _ = self.send(ui,wire,crate::core_save_import::PREVIEW,vec![json!(true)],"save-import-auto");
             }
         }
@@ -1140,9 +1145,12 @@ impl Controller {
     }
 
     fn can_offer_save_import(&self) -> bool {
+        self.can_review_save_import() && self.snapshot.flag("saveImportOfferDismissed") != Some(true)
+    }
+    pub(crate) fn can_review_save_import(&self) -> bool {
         self.implemented(crate::core_save_import::PREVIEW) && self.companion_note.is_empty() && !self.account_busy()
-            && self.has_snapshot && !self.wizard_active() && self.snapshot.flag("saveImportOfferDismissed") != Some(true)
-            && !self.pending.values().any(|m|matches!(m.as_str(),crate::core_save_import::PREVIEW|crate::core_save_import::APPLY))
+            && self.has_snapshot && !self.wizard_active()
+            && !self.pending.values().any(|m|matches!(m.as_str(),crate::core_save_import::PREVIEW|crate::core_save_import::APPLY|crate::core_save_import::DISMISS))
     }
     pub(crate) fn show_save_import(&mut self, ui: &App, result: &Value) -> bool {
         let Some(token)=result["review"].as_str().filter(|token|!token.is_empty()&&result["gameCount"].as_u64().unwrap_or(0)>0) else {return false;};
@@ -2358,8 +2366,32 @@ impl Controller {
         }
         match method.as_str() {
             crate::core_save_import::PREVIEW => {
-                if label=="save-import-auto" && ok && result["gameCount"].as_u64().unwrap_or(0)>0 {
-                    self.save_import_offer=Some(result.clone());
+                if label == "save-import-manual" {
+                    if self.page == "settings" && self.dialog.is_none() && self.picker.is_none() {
+                        if !ok {
+                            let message = error.and_then(|value| value["message"].as_str())
+                                .map(|reason| self.lang.text(reason))
+                                .unwrap_or_else(|| self.lang.text_cs("Saved data could not be checked.", "Uložená data se nepodařilo ověřit."));
+                            self.toast(ui, "error", &message);
+                        } else if self.show_save_import(ui, result) {
+                            if let Some(dialog) = self.dialog.as_mut() {
+                                dialog.cancel = self.lang.t("ui.cancel_19766ed");
+                            }
+                        } else {
+                            let message = self.lang.text_cs("No saved data eligible for import was found.", "Nebyla nalezena uložená data vhodná k importu.");
+                            self.toast(ui, "info", &message);
+                        }
+                    }
+                    self.paint(ui);
+                } else if label == "save-import-auto" {
+                    if !ok && error.and_then(|e| e["code"].as_str()) == Some("PROFILE_BUSY") {
+                        self.save_import_retry_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+                    } else {
+                        self.save_import_attempts = 2;
+                        if ok && result["gameCount"].as_u64().unwrap_or(0)>0 {
+                            self.save_import_offer=Some(result.clone());
+                        }
+                    }
                 }
                 return;
             }
@@ -2379,7 +2411,7 @@ impl Controller {
                     } else {
                         let reason=error.and_then(|e|e["message"].as_str()).map(|text|self.lang.text(text)).unwrap_or_else(||
                             self.lang.text_cs("The import could not be confirmed. The original saves were kept.","Import se nepodařilo potvrdit. Původní uložená data zůstala beze změny."));
-                        let retry=self.lang.text_cs("Restart Nexus to review the saved data again.","Pokud chceš uložená data znovu zkontrolovat, restartuj Nexus.");
+                         let retry=self.lang.text_cs("To review the saved data again, open Settings → Advanced → Import saved data.","Uložená data můžeš znovu zkontrolovat v Nastavení → Pokročilé → Importovat uložená data.");
                         (self.lang.text_cs("Import did not finish","Import se nedokončil"),format!("{reason}\n\n{retry}"))
                     };
                     self.dialog=Some(DialogState{kind:"save-import-result".into(),target:String::new(),title,detail,cancel:self.lang.t("ui.close_7d9eb7a"),confirm:None,danger:None,busy:false});
@@ -3792,8 +3824,11 @@ impl Controller {
 
             "dialog-cancel" if self.dialog.as_ref().is_some_and(|dialog|dialog.kind=="vc-running") => self.cancel_vc(ui,wire),
             "dialog-cancel" if self.dialog.as_ref().is_some_and(|d|d.kind=="save-import-preview") => {
+                let review = self.dialog.as_ref().map(|d| d.target.clone());
                 self.cancel_dialog(ui);
-                if self.implemented(crate::core_save_import::DISMISS) {let _=self.send(ui,wire,crate::core_save_import::DISMISS,vec![],"save-import-dismiss");}
+                if let Some(token) = review.filter(|_| self.implemented(crate::core_save_import::DISMISS)) {
+                    let _ = self.send(ui, wire, crate::core_save_import::DISMISS, vec![json!(token)], "save-import-dismiss");
+                }
             }
             "dialog-cancel" if self.dialog.as_ref().is_some_and(|d|d.kind=="save-import-running") => {
                 if self.can_cancel_save_import() {let _=self.send(ui,wire,crate::core_save_import::CANCEL,vec![],"save-import-cancel");}
@@ -4254,6 +4289,18 @@ impl Controller {
             "settings-diagnostic-report" if ready && self.page == "settings" => {
                 let game = self.selected_diagnostics_game();
                 self.open_diagnostic_report(ui, wire, game.as_ref().map(|g| g.id.as_str()));
+            }
+            "settings-save-import" if ready && self.page == "settings" && !ui.get_booting()
+                && self.dialog.is_none() && self.picker.is_none() && !self.detail.open
+                && self.implemented(crate::core_save_import::APPLY) && self.can_review_save_import() => {
+                match self.send(ui, wire, crate::core_save_import::PREVIEW, vec![json!(false)], "save-import-manual") {
+                    Ok(_) => {
+                        self.save_import_attempts = 2;
+                        self.save_import_offer = None;
+                    }
+                    Err(reason) => self.toast(ui, "error", &self.lang.text(&reason)),
+                }
+                self.paint(ui);
             }
             "settings-verbose" if self.page == "settings" && self.can_edit_diagnostics() => {
                 self.settings.verbose_logs = target == "true";

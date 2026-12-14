@@ -383,6 +383,10 @@ export component App inherits Window {
     in property <bool> settings-library-restore-visible;
     in property <string> settings-libraries-help;
     in property <string> settings-storage-title;
+    in property <bool> settings-save-import-visible;
+    in property <bool> settings-save-import-enabled;
+    in property <string> settings-save-import-label;
+    in property <string> settings-save-import-help;
     in property <string> settings-install-root-label;
     in property <string> settings-market-label;
     in property <string> settings-market-help;
@@ -1408,6 +1412,11 @@ export component App inherits Window {
                     libraries-help: root.settings-libraries-help;
                     library-action(action, id) => { root.intent(action, id, ""); }
                     storage-title: root.settings-storage-title;
+                    save-import-visible: root.settings-save-import-visible;
+                    save-import-enabled: root.settings-save-import-enabled;
+                    save-import-label: root.settings-save-import-label;
+                    save-import-help: root.settings-save-import-help;
+                    save-import-clicked => { root.intent("settings-save-import", "", ""); }
                     install-root-label: root.settings-install-root-label;
                     market-label: root.settings-market-label;
                     market-help: root.settings-market-help;
