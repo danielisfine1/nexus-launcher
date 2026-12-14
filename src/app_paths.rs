@@ -162,6 +162,7 @@ pub(crate) fn forward_core(command: &mut Command) {
         if let Ok(entry) = shortcut_entry() {
             command.env("APPIMAGE", entry);
         }
+        crate::core_launcher_release::forward_image_identity(command);
     }
 }
 

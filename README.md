@@ -33,6 +33,8 @@ curl -fsSL https://raw.githubusercontent.com/domsvoboda/nexus-launcher/main/scri
 
 Choose **Install**, **Upgrade**, or **Uninstall** from the menu. Run as your regular user and quit Nexus before upgrading or uninstalling. The script manages the AppImage in `~/.local/opt/nexus-launcher/` or, for a new installation when that path is shared, in `~/.nexus-appimage/nexus-launcher/`. It leaves existing desktop entries alone. Uninstall keeps your games, saves, runtimes and settings.
 
+For updates from a launcher that supports AppImage updates, open **Settings → Check for updates**, choose **Update all**, then restart Nexus when prompted. On an older launcher, or if the AppImage is not in a writable location, use the installer or replace the AppImage manually.
+
 ### Manual download
 
 From the latest stable native release on [Releases](https://github.com/domsvoboda/nexus-launcher/releases), download `Nexus-x86_64.AppImage` and `Nexus-x86_64.AppImage.sha512sum`. In the download folder, run:
