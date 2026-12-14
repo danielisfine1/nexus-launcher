@@ -200,8 +200,7 @@ const SETUP_MARKER: &str = ".nexus-setup-v1";
 
 fn setup_completed(dir: &File, owner: u32) -> io::Result<bool> {
     match descend(dir.try_clone()?, Path::new(SETUP_MARKER), Some(owner)) {
-        Ok(marker) if marker.metadata()?.mode() & 0o077 == 0 => Ok(true),
-        Ok(_) => Err(invalid("Unsafe setup marker permissions")),
+        Ok(_) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     }

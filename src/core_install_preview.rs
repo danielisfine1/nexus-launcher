@@ -1,5 +1,5 @@
 //! A selectable install preview requires current offer and base licenses. No reservation.
-use super::{access_error, descend, profile_directory, read_state, RpcError, StoreReadScope};
+use super::{access_error, profile_directory, read_state, RpcError, StoreReadScope};
 use crate::{
     core_account,
     core_entitlements::{self as rights, LibraryProof, VerifyError},
@@ -214,16 +214,12 @@ fn select(
 }
 
 fn target_filesystem(profile: &File, owner: u32) -> io::Result<File> {
-    let games = match descend(profile.try_clone()?, Path::new("Games"), Some(owner)) {
-        Ok(games) => games,
+    match crate::core_game_libraries::builtin_directory(profile, owner) {
+        Ok(dir) => Ok(dir),
         // claim_streaming creates the missing Games directory under this exact parent.
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return profile.try_clone(),
-        Err(e) => return Err(e),
-    };
-    if games.metadata()?.mode() & 0o077 != 0 {
-        return Err(super::invalid("Unsafe Games directory permissions"));
+        Err(e) if e.kind() == io::ErrorKind::NotFound => profile.try_clone(),
+        Err(e) => Err(e),
     }
-    Ok(games)
 }
 
 fn capacity(dir: &File) -> Option<u64> {
@@ -703,7 +699,7 @@ mod tests {
 
     #[test]
     fn only_observe_private_games_or_its_parent_when_absent() {
-        use std::os::unix::fs::{symlink, DirBuilderExt};
+        use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
         let tmp = tempfile::tempdir().unwrap();
         let parent = File::open(tmp.path()).unwrap();
         let owner = parent.metadata().unwrap().uid();
@@ -722,11 +718,14 @@ mod tests {
         let parent = File::open(another.path()).unwrap();
         let games = another.path().join("Games");
         fs::DirBuilder::new().mode(0o700).create(&games).unwrap();
+        fs::set_permissions(&games, fs::Permissions::from_mode(0o775)).unwrap();
         let dir = target_filesystem(&parent, owner).unwrap();
         assert_eq!(
             dir.metadata().unwrap().ino(),
-            fs::metadata(games).unwrap().ino()
+            fs::metadata(&games).unwrap().ino()
         );
         assert!(capacity(&dir).is_some());
+        fs::set_permissions(&games, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(target_filesystem(&parent, owner).is_err());
     }
 }
