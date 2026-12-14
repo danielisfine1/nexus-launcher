@@ -31,7 +31,7 @@ Open a terminal and run:
 curl -fsSL https://raw.githubusercontent.com/domsvoboda/nexus-launcher/main/scripts/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 ```
 
-Choose **Install**, **Upgrade**, or **Uninstall** from the menu. Run as your regular user and quit Nexus before upgrading or uninstalling. The script manages the AppImage at `~/.local/opt/nexus-launcher/Nexus-x86_64.AppImage` and leaves any existing desktop entry alone. Uninstall keeps your games, saves, runtimes and settings.
+Choose **Install**, **Upgrade**, or **Uninstall** from the menu. Run as your regular user and quit Nexus before upgrading or uninstalling. The script manages the AppImage in `~/.local/opt/nexus-launcher/` or, for a new installation when that path is shared, in `~/.nexus-appimage/nexus-launcher/`. It leaves existing desktop entries alone. Uninstall keeps your games, saves, runtimes and settings.
 
 ### Manual download
 
@@ -46,6 +46,8 @@ sha512sum -c Nexus-x86_64.AppImage.sha512sum &&
 If the verified AppImage cannot mount via FUSE, run it with `--appimage-extract-and-run`.
 
 On first start, choose a games folder and sign in with Microsoft using a browser offered by Nexus. The launcher downloads and verifies **Nexus Backend** when needed. In **Settings**, install **Standard Runtime** before playing. An eligible PC title and a valid purchase or subscription are required.
+
+If the default data location is shared, a new installation can store its private data under `~/.nexus-data` instead. Nexus never automatically moves an existing profile.
 
 ### Moving from the Electron release
 

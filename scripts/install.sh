@@ -48,6 +48,18 @@ safe_dir() {
     mode=$(stat -c '%a' -- "$1") || return 1
     (( (8#$mode & 8#022) == 0 ))
 }
+safe_home_chain() {
+    local path=$HOME uid mode
+    while [[ $path != / ]]; do
+        read -r uid mode < <(stat -c '%u %a' -- "$path") || return 1
+        if [[ $uid != "$EUID" && $uid != 0 ]]; then return 1; fi
+        if (( (8#$mode & 8#022) != 0 )); then
+            [[ $uid == 0 ]] && (( (8#$mode & 8#1000) != 0 )) || return 1
+        fi
+        path=${path%/*}
+        path=${path:-/}
+    done
+}
 safe_file() {
     local mode links
     [[ -f $1 && -O $1 && ! -L $1 ]] || return 1
@@ -62,14 +74,36 @@ publish_new() {
     mv -nT -- "$1" "$2" && ! path_exists "$1" || die "File already exists or could not be installed: $2"
 }
 
-absolute "${HOME:-}" && safe_dir "$HOME" || die 'HOME must be a writable, owned directory, not a link.'
-parent=$HOME/.local/opt
+absolute "${HOME:-}" && safe_dir "$HOME" && safe_home_chain || die 'HOME and its parent directories must have a trusted owner and cannot be shared for writing.'
+standard=$HOME/.local/opt
+alternate=$HOME/.nexus-appimage
+parent=$standard
+for ancestor in "$HOME/.local" "$standard" "$alternate"; do
+    if [[ -d $ancestor && ! -x $ancestor ]]; then
+        die 'An installation location cannot be inspected. Nothing was changed.'
+    fi
+done
+if path_exists "$standard/nexus-launcher" && path_exists "$alternate/nexus-launcher"; then
+    die 'Two installation locations were found. Neither was changed.'
+elif path_exists "$alternate/nexus-launcher"; then
+    parent=$alternate
+elif [[ $action == install ]] && ! path_exists "$standard/nexus-launcher"; then
+    # Do not place a persistent executable below a replaceable directory.
+    # Retain this location on later runs, even if the user fixes XDG modes.
+    if { path_exists "$HOME/.local" && ! safe_dir "$HOME/.local"; } \
+        || { path_exists "$standard" && ! safe_dir "$standard"; }; then
+        parent=$alternate
+    fi
+fi
 dir=$parent/nexus-launcher
 image=$dir/$asset
 receipt=$dir/.installer-receipt-v1
 if [[ $action == install ]]; then
     absolute "$parent" && [[ $(realpath -m -- "$parent") == "$parent" ]] || die 'The installation path contains a symbolic link.'
     mkdir -p -- "$parent"
+    if [[ $parent == "$standard" ]]; then
+        safe_dir "$HOME/.local" || die 'The existing installation is below a group-writable .local directory. Nothing was changed.'
+    fi
     safe_dir "$parent" || die 'The installation parent is not an owned, safe directory.'
     if ! path_exists "$dir"; then mkdir -m700 -- "$dir" || [[ -d "$dir" ]]; fi
 elif ! path_exists "$dir"; then
@@ -82,6 +116,9 @@ exec {lock}< "$dir"
 flock -x "$lock"
 [[ $dir -ef /proc/$$/fd/$lock ]] || die 'The installation directory changed. Please retry.'
 safe_dir "$parent" && safe_dir "$dir" || die 'The installation directory changed. Please retry.'
+if [[ $parent == "$standard" ]]; then
+    safe_dir "$HOME/.local" || die 'The existing installation is below a group-writable .local directory. Nothing was changed.'
+fi
 
 initial=1
 recorded=()
