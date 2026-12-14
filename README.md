@@ -47,7 +47,7 @@ If the verified AppImage cannot mount via FUSE, run it with `--appimage-extract-
 
 On first start, choose a games folder and sign in with Microsoft using a browser offered by Nexus. The launcher downloads and verifies **Nexus Backend** when needed. In **Settings**, install **Standard Runtime** before playing. An eligible PC title and a valid purchase or subscription are required.
 
-If the default data location is shared, a new installation can store its private data under `~/.nexus-data` instead. Nexus never automatically moves an existing profile.
+Nexus uses your standard user data location, even when your own `.local` and `.local/share` directories are group-writable. Existing profiles are not moved.
 
 ### Moving from the Electron release
 

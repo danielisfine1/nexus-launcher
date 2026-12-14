@@ -108,30 +108,6 @@ fn normalize_data_home(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
-#[derive(Debug)]
-enum UntrustedDataPath {
-    Ancestor,
-    Directory,
-}
-
-impl std::fmt::Display for UntrustedDataPath {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Ancestor => "The Nexus data path passes through a shared or unowned folder. Choose a private user data location.",
-            Self::Directory => "The user data folder must be owned and cannot be shared outside a private ancestor.",
-        })
-    }
-}
-impl std::error::Error for UntrustedDataPath {}
-
-fn nexus_data_exists(data_home: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(data_home.join("nexus")) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
 fn desktop_data_layout(xdg: Option<OsString>, home: Option<OsString>, owner: u32) -> io::Result<AppPaths> {
     desktop_data_layout_with(xdg, home, owner, existing_layout)
 }
@@ -140,48 +116,8 @@ fn desktop_data_layout_with(
     xdg: Option<OsString>, home: Option<OsString>, owner: u32,
     existing_layout: impl Fn(&Path, u32) -> io::Result<ProfileLayout>,
 ) -> io::Result<AppPaths> {
-    let explicit = xdg.clone().and_then(absolute).is_some();
-    let data_home = normalize_data_home(&data_home(xdg, home.clone())?)?;
-    if explicit {
-        return Ok(AppPaths { layout: existing_layout(&data_home, owner)?, data_home });
-    }
-    let home = normalize_data_home(&home.and_then(absolute).ok_or_else(|| invalid(
-        "The user data directory is unavailable. Set HOME or an absolute XDG_DATA_HOME.",
-    ))?)?;
-    let standard = existing_layout(&data_home, owner);
-    let fallback = home.join(".nexus-data");
-    if data_home == fallback {
-        return standard.map(|layout| AppPaths { data_home, layout });
-    }
-    let needs_fallback = match &standard {
-        Ok(_) => false,
-        Err(error) if error.get_ref().is_some_and(|reason| reason.is::<UntrustedDataPath>()) => true,
-        Err(_) => return standard.map(|layout| AppPaths { data_home, layout }),
-    };
-    let fallback_dir = match fs::symlink_metadata(&fallback) {
-        Ok(m) if m.is_dir() && m.uid() == owner && m.mode() & 0o022 == 0 => true,
-        Ok(_) if !needs_fallback => return standard.map(|layout| AppPaths { data_home, layout }),
-        Ok(_) => return Err(invalid("The alternate Nexus data directory must be owned and cannot be writable by other users.")),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-        Err(error) => return Err(error),
-    };
-    let fallback_has_data = fallback_dir && nexus_data_exists(&fallback)?;
-    if !needs_fallback && !fallback_has_data {
-        return standard.map(|layout| AppPaths { data_home, layout });
-    }
-    if nexus_data_exists(&data_home)? {
-        if fallback_has_data {
-            return Err(invalid("Nexus data exists in two locations. Choose one by setting XDG_DATA_HOME explicitly. Neither location was changed."));
-        }
-        return standard.map(|layout| AppPaths { data_home, layout });
-    }
-    // No implicit migration. This handles a new installation with a standard
-    // group-writable XDG path without exposing profile or executable data.
-    // Keep using this location on later starts once it contains Nexus data.
-    if !fs::metadata(&home).is_ok_and(|m| m.is_dir() && m.uid() == owner) {
-        return Err(invalid("The alternate Nexus data location requires a home directory you own."));
-    }
-    Ok(AppPaths { layout: existing_layout(&fallback, owner)?, data_home: fallback })
+    let data_home = normalize_data_home(&data_home(xdg, home)?)?;
+    Ok(AppPaths { layout: existing_layout(&data_home, owner)?, data_home })
 }
 
 pub(crate) fn initialize(runner: bool) -> io::Result<()> {
@@ -373,9 +309,8 @@ fn app_data(data_home: &Path, owner: u32, create: bool) -> io::Result<File> {
 }
 
 fn app_data_from(mut parent: File, relative: &Path, owner: u32, create: bool) -> io::Result<File> {
-    let mut behind_private_ancestor = false;
-    let trusted_parent = |m: &std::fs::Metadata, behind_private_ancestor| {
-        (m.uid() == owner && m.mode() & (if behind_private_ancestor { 0o002 } else { 0o022 }) == 0)
+    let trusted_parent = |m: &std::fs::Metadata| {
+        (m.uid() == owner && m.mode() & 0o002 == 0)
             || (m.uid() == 0 && (m.mode() & 0o022 == 0 || m.mode() & 0o1000 != 0))
     };
     for piece in relative.components() {
@@ -385,18 +320,15 @@ fn app_data_from(mut parent: File, relative: &Path, owner: u32, create: bool) ->
         let m = parent.metadata()?;
         // Root-owned sticky temporary directories are safe to traverse, but
         // never create a new XDG ancestor directly in them.
-        if !trusted_parent(&m, behind_private_ancestor) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, UntrustedDataPath::Ancestor));
+        if !trusted_parent(&m) {
+            return Err(invalid("The Nexus data path passes through an unowned or world-writable folder."));
         }
-        // A non-searchable owned ancestor prevents other users from reaching
-        // group-writable XDG directories below it. The Nexus root is still 0700.
-        behind_private_ancestor |= m.uid() == owner && m.mode() & 0o011 == 0;
         parent = match directory(&beneath(&parent).join(name)) {
             Err(e)
                 if create
                     && e.kind() == io::ErrorKind::NotFound
                     && m.uid() == owner
-                    && (behind_private_ancestor || m.mode() & 0o022 == 0) =>
+                    && m.mode() & 0o002 == 0 =>
             {
                 private_dir(&parent, name, owner, true)?
             }
@@ -404,8 +336,8 @@ fn app_data_from(mut parent: File, relative: &Path, owner: u32, create: bool) ->
         };
     }
     let m = parent.metadata()?;
-    if m.uid() != owner || !trusted_parent(&m, behind_private_ancestor) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, UntrustedDataPath::Directory));
+    if m.uid() != owner || !trusted_parent(&m) {
+        return Err(invalid("The user data folder must be owned by the current user and cannot be writable by everyone."));
     }
     // The top-level directory only contains separate stores. Credentials and
     // IPC still use their own owner-only directories and file checks.
@@ -665,7 +597,7 @@ mod tests {
     }
 
     #[test]
-    fn ubuntu_group_writable_default_starts_in_a_private_persistent_location() {
+    fn ubuntu_group_writable_default_uses_standard_data_location() {
         let home = tempfile::tempdir().unwrap();
         let local = home.path().join(".local");
         let share = local.join("share");
@@ -676,18 +608,16 @@ mod tests {
         }
         let owner = home.path().metadata().unwrap().uid();
         let select = |xdg| select_in_fixture_home(home.path(), owner, xdg);
-        assert!(select(Some(share.clone().into_os_string())).is_err(), "explicit XDG is not replaced");
-        assert_eq!(select(None).unwrap().data_home, fallback);
-        let nexus = app_data(&fallback, owner, true).unwrap();
+        assert_eq!(select(Some(share.clone().into_os_string())).unwrap().data_home, share);
+        assert_eq!(select(None).unwrap().data_home, share);
+        let nexus = app_data_from(directory(home.path()).unwrap(), Path::new(".local/share"), owner, true).unwrap();
         assert_eq!(nexus.metadata().unwrap().mode() & 0o777, 0o700);
-        assert!(!share.join("nexus").exists());
+        assert!(!fallback.exists());
         assert_eq!(local.metadata().unwrap().mode() & 0o777, 0o775);
         assert_eq!(share.metadata().unwrap().mode() & 0o777, 0o775);
-        for path in [&local, &share] { fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap(); }
-        assert_eq!(select(None).unwrap().data_home, fallback, "fixing mode bits must not hide a profile");
-        app_data(&share, owner, true).unwrap();
-        assert!(select(None).is_err(), "never choose silently between two data roots");
-        assert_eq!(select(Some(share.clone().into_os_string())).unwrap().data_home, share);
+        app_data(&fallback, owner, true).unwrap();
+        assert_eq!(select(None).unwrap().data_home, share, "ignore the private test location by default");
+        assert_eq!(select(Some(fallback.clone().into_os_string())).unwrap().data_home, fallback);
     }
 
     #[test]
@@ -706,7 +636,7 @@ mod tests {
         assert!(!fallback.exists());
         fs::remove_file(share.join("nexus")).unwrap();
         symlink(&share, &fallback).unwrap();
-        assert!(select().is_err(), "never follow a link at the automatic fallback");
+        assert_eq!(select().unwrap().data_home, share, "never follow a link at the old fallback");
     }
 
     fn select_in_fixture_home(home: &Path, owner: u32, xdg: Option<OsString>) -> io::Result<AppPaths> {
