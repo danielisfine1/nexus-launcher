@@ -3683,7 +3683,7 @@ fn compiled_runtime_updates_replace_manual_cleanup_and_report_retained_versions(
 }
 
 #[test]
-fn settings_have_a_scoped_backend_update_and_no_saved_data_import() {
+fn general_settings_have_a_scoped_backend_update_and_no_saved_data_import() {
     use serde_json::json;
     let window=MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let clock=Rc::new(Cell::new(Duration::ZERO));
@@ -3698,7 +3698,7 @@ fn settings_have_a_scoped_backend_update_and_no_saved_data_import() {
     assert!(!ui.get_settings_runtime_detail().contains("/private/"));
     let mut pixels=vec![Rgb8Pixel::default();1440*1100];
     for _ in 0..8 {clock.set(clock.get()+Duration::from_millis(40));slint::platform::update_timers_and_animations();window.draw_if_needed(|r|{r.render(&mut pixels,1440);});}
-    assert_eq!(ui.get_settings_launcher_version(),"0.6.0");
+    assert_eq!(ui.get_settings_launcher_version(),env!("CARGO_PKG_VERSION"));
     assert_eq!(ui.get_settings_auto_steam_label(),"Import installed games to Steam");
     let positions=hits.borrow();
     assert!(positions[&6120].1 < positions[&6124].1 && positions[&6124].1 < positions[&6123].1 && positions[&6123].1 < positions[&6110].1);
