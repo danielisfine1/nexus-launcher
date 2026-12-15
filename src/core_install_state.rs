@@ -560,6 +560,14 @@ pub(crate) fn content_roots(profile:&Path,dir:&File,owner:u32,parent:&str)->io::
     Ok(content_entries(profile,dir,owner,parent)?.into_iter().map(|(path,_)|(format!("Z:{}",path.to_str().unwrap().replace('/',"\\")),path)).unzip())
 }
 pub(crate) fn content_products(profile:&Path,dir:&File,owner:u32,parent:&str)->io::Result<Vec<String>>{Ok(content_entries(profile,dir,owner,parent)?.into_iter().map(|(_,id)|id).collect())}
+/// Validated installed add-on roots and their Store product hints for one launch.
+pub(crate) fn content_launch(profile:&Path,dir:&File,owner:u32,parent:&str)->io::Result<(Vec<String>,Vec<PathBuf>,Vec<String>)>{
+    let entries=content_entries(profile,dir,owner,parent)?;
+    let roots=entries.iter().map(|(path,_)|format!("Z:{}",path.to_str().unwrap().replace('/',"\\"))).collect();
+    let paths=entries.iter().map(|(path,_)|path.clone()).collect();
+    let products=entries.into_iter().map(|(_,id)|id).collect();
+    Ok((roots,paths,products))
+}
 
 fn checked_stage(profile: &File, owner: u32, id: &str, row: &Value) -> io::Result<File> {
     let leaf = stage_leaf(id, row)?;
@@ -1101,6 +1109,8 @@ mod tests {
         Receipt::begin_content(&lease,owner,"addon-fixture","base-fixture",&metadata,"CZ",root.binding().unwrap()).unwrap().finish(done).unwrap();
         let (games,downloads)=projection(profile.path(),&lease,owner).unwrap();assert_eq!(games.len(),1);assert_eq!(downloads.len(),3);assert!(downloads.iter().any(|r|r["productId"]==addon_id&&r["kind"]=="content"&&r["status"]=="completed"));
         let (roots,physical)=content_roots(profile.path(),&lease,owner,"base-fixture").unwrap();assert_eq!(roots.len(),1);assert!(roots[0].starts_with("Z:"));assert!(physical[0].is_dir());
+        let (launch_roots,launch_paths,launch_products)=content_launch(profile.path(),&lease,owner,"base-fixture").unwrap();
+        assert_eq!(launch_roots,roots);assert_eq!(launch_paths,physical);assert_eq!(launch_products,vec![addon_id.to_owned()]);
         fs::write(addon.join("MicrosoftGame.config"),addon_xml.replace("CN=Fixture","CN=Other")).unwrap();
         assert!(content_roots(profile.path(),&lease,owner,"base-fixture").is_err());
         let (games,downloads)=projection(profile.path(),&lease,owner).unwrap();assert_eq!(games.len(),1);assert!(downloads.iter().any(|r|r["kind"]=="content"&&r["status"]=="failed"));
