@@ -201,6 +201,25 @@ mod install_flow_tests {
         assert_eq!(ctrl.game_setting_key_for_label("game-locale","not a real choice"),None);
         ctrl.game_settings.as_mut().unwrap().save_request=Some("pending".into());assert_eq!(ctrl.game_setting_key_for_label("game-runtime",&standard[0].1),None);
     }
+    #[test]
+    fn store_access_batches_keep_previous_visible_access_and_reset_on_account_change() {
+        let mut ctrl=Controller::new(Lang::new("en"));
+        ctrl.snapshot=Json::from_value(&json!({"auth":{"stored":true,"running":false,"username":"fixture"},"credentialStore":{"provider":"portable"},"settings":{"market":"CZ"}}));
+        let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        ctrl.merge_store_access(&json!({"account":"fixture","configuredMarket":"CZ","expiresAtMs":now+60_000,"accessByProductId":{"AAA000000001":"gamepass"}}));
+        ctrl.merge_store_access(&json!({"account":"fixture","configuredMarket":"CZ","expiresAtMs":now+120_000,"accessByProductId":{"AAA000000002":"owned"},"bundleInstallByProductId":{"AAA000000003":true}}));
+        assert_eq!(ctrl.product_access("AAA000000001").as_deref(),Some("gamepass"));
+        assert_eq!(ctrl.product_access("AAA000000002").as_deref(),Some("owned"));
+        assert!(ctrl.bundle_install_available("AAA000000003"));
+        let other=json!({"account":"other","configuredMarket":"CZ","expiresAtMs":now+120_000,"accessByProductId":{"AAA000000004":"owned"}});
+        ctrl.merge_store_access(&other);
+        assert!(ctrl.product_access("AAA000000004").is_none());
+        assert_eq!(ctrl.product_access("AAA000000001").as_deref(),Some("gamepass"));
+        ctrl.snapshot.set("auth",Some(Json::from_value(&json!({"stored":true,"running":false,"username":"other"}))));
+        ctrl.merge_store_access(&other);
+        assert_eq!(ctrl.product_access("AAA000000004").as_deref(),Some("owned"));
+        assert!(ctrl.product_access("AAA000000001").is_none());
+    }
 }
 
 pub(crate) fn package_bytes(value: &Json, field: &str) -> Option<f64> {
@@ -274,7 +293,8 @@ pub struct Controller {
     update_confirmation: Option<(String, String, std::time::Instant)>,
     pub store: StoreState,
     store_access: Option<Json>,
-    store_access_attempt: Option<(Vec<String>, String, std::time::Instant)>,
+    store_access_attempts: HashMap<String, std::time::Instant>,
+    store_access_request: Option<String>,
     pub gamepass: GamepassState,
     pub settings: SettingsDraft,
     pub expanded_download: Option<String>,
@@ -835,7 +855,8 @@ impl Controller {
             update_confirmation: None,
             store: StoreState { featured_loading: false, ..StoreState::default() },
             store_access: None,
-            store_access_attempt: None,
+            store_access_attempts: HashMap::new(),
+            store_access_request: None,
             gamepass: GamepassState::default(),
             settings: SettingsDraft::default(),
             expanded_download: None,
@@ -2051,7 +2072,9 @@ impl Controller {
             if ok{let mut clone=self.snapshot.clone();clone.set("settings",Some(Json::from_value(result)));self.snapshot=clone;self.settings.runtime_root=result["runtimeRoot"].as_str().unwrap_or_default().into();self.dialog=None;self.refresh_settings_runtimes(ui,wire);}else{let message=error.and_then(|e|e["message"].as_str()).unwrap_or("Runtime folder could not be saved.");self.dialog=Some(DialogState{kind:"runtime-import-result".into(),target:id.into(),title:self.lang.text("Runtime folder save could not be confirmed"),detail:self.lang.text(message),cancel:self.lang.t("ui.close_7d9eb7a"),confirm:None,danger:None,busy:false});}self.paint(ui);return;
         }
         if method == "store-access" {
-            self.store_access = ok.then(|| Json::from_value(result));
+            if self.store_access_request.as_deref() != Some(id) { return; }
+            self.store_access_request = None;
+            if ok { self.merge_store_access(result); }
             self.paint(ui);
             return;
         }
@@ -2881,14 +2904,6 @@ impl Controller {
                     }
                     self.paint(ui);
                 }
-            // Positive access evidence only. A product that is not in
-            // `accessByProductId` stays ineligible: public catalog data is not a
-            // licence (source store-access.ts).
-            "store-access" => {
-                self.store_access = Some(Json::from_value(result));
-                self.paint(ui);
-            }
-
                 "catalog-browse" => {
                     self.store.browse_loading = false;
                     self.store.browse_error = Some(text_or(&self.lang, &code, message));
@@ -3055,14 +3070,6 @@ impl Controller {
                 }
                 self.paint(ui);
             }
-            // Positive access evidence only. A product that is not in
-            // `accessByProductId` stays ineligible: public catalog data is not a
-            // licence (source store-access.ts).
-            "store-access" => {
-                self.store_access = Some(Json::from_value(result));
-                self.paint(ui);
-            }
-
             "catalog-browse" => {
                 let cursor = self.store.browse.as_ref().and_then(|page| page.text("cursor")).map(str::to_string);
                 self.apply_catalog_page(ui, Json::from_value(result), cursor);
@@ -3191,7 +3198,8 @@ impl Controller {
         if before_auth.username != next_auth.username || before_auth.stored != next_auth.stored
             || before_auth.running != next_auth.running || previous_settings.market != SettingsVm::from_json(&next).market {
             self.store_access = None;
-            self.store_access_attempt = None;
+            self.store_access_attempts.clear();
+            self.store_access_request = None;
         }
         if before_auth.username!=next_auth.username || before_auth.stored!=next_auth.stored
             || (before_auth.saved_accounts_enabled.is_some() && next_auth.saved_accounts_enabled.is_none() && !next_auth.running) {
@@ -5020,23 +5028,69 @@ impl Controller {
     /// when the backend can supply it. Never sent without a signed-in account.
     pub fn request_store_access(&mut self, ui: &App, wire: &Wire, products: &[String]) {
         if !self.implemented("store-access") || !self.library_available() || self.pending.values().any(|method| method == "store-access") { return; }
-        let product_ids: Vec<String> = products.iter().filter(|id| id.len() == 12 && id.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())).take(24).cloned().collect();
+        let now = std::time::Instant::now();
+        self.store_access_attempts.retain(|_, at| now.duration_since(*at).as_secs() < 30);
+        let product_ids: Vec<String> = products.iter().filter(|id| id.len() == 12 && id.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()))
+            .filter(|id| !self.store_access_attempts.contains_key(*id)
+                && self.product_access(id).is_none() && !self.bundle_install_available(id) && self.subscription_base(id).is_none())
+            .take(24).cloned().collect();
         if product_ids.is_empty() { return; }
-        let scope = self.library_identity();
-        if self.store_access_attempt.as_ref().is_some_and(|(ids, account, at)| ids == &product_ids && account == &scope && at.elapsed().as_secs() < 30) { return; }
-        self.store_access_attempt = Some((product_ids.clone(), scope, std::time::Instant::now()));
-        let _ = self.send(ui, wire, "store-access", vec![json!(product_ids)], "store-access");
+        if let Ok(request) = self.send(ui, wire, "store-access", vec![json!(product_ids)], "store-access") {
+            self.store_access_attempts.extend(product_ids.into_iter().map(|id| (id, now)));
+            self.store_access_request = Some(request);
+        }
+    }
+
+    fn merge_store_access(&mut self, result: &Value) {
+        let next = Json::from_value(result);
+        if !self.store_access_is_current(&next) { return; }
+        if self.current_store_access().is_none() {
+            self.store_access = Some(next);
+            return;
+        }
+        let Some(old) = self.store_access.as_mut() else { return; };
+        let (Json::Object(old_entries), Json::Object(next_entries)) = (old, &next) else { return; };
+        let old_expiry = old_entries.iter().find(|(key,_)| key == "expiresAtMs").and_then(|(_,value)| value.as_number());
+        let next_expiry = next_entries.iter().find(|(key,_)| key == "expiresAtMs").and_then(|(_,value)| value.as_number());
+        for key in ["accessByProductId", "bundleInstallByProductId", "subscriptionBaseByOffer"] {
+            let Some((_, Json::Object(rows))) = next_entries.iter().find(|(name,_)| name == key) else { continue; };
+            if !old_entries.iter().any(|(name,_)| name == key) {
+                old_entries.push((key.to_owned(), Json::Object(Vec::new())));
+            }
+            let Some((_, Json::Object(target))) = old_entries.iter_mut().find(|(name,_)| name == key) else { continue; };
+            for (id, row) in rows {
+                if let Some(slot) = target.iter_mut().find(|(name,_)| name == id) {
+                    slot.1 = row.clone();
+                } else {
+                    target.push((id.clone(), row.clone()));
+                }
+            }
+        }
+        let expiry = match (old_expiry, next_expiry) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        if let Some(expiry) = expiry {
+            if let Some((_, slot)) = old_entries.iter_mut().find(|(key,_)| key == "expiresAtMs") {
+                *slot = Json::Number(expiry);
+            } else {
+                old_entries.push(("expiresAtMs".to_owned(), Json::Number(expiry)));
+            }
+        }
+    }
+
+    fn store_access_is_current(&self, access: &Json) -> bool {
+        let auth = AuthVm::from_json(&self.snapshot);
+        !auth.running && auth.stored == Some(true) && auth.username.is_some()
+            && access.text("account") == auth.username.as_deref()
+            && access.text("configuredMarket") == Some(SettingsVm::from_json(&self.snapshot).market.as_str())
+            && access.number("expiresAtMs").is_some_and(|expires| expires > chrono::Utc::now().timestamp_millis() as f64)
     }
 
     fn current_store_access(&self) -> Option<&Json> {
-        let access = self.store_access.as_ref()?;
-        let auth = AuthVm::from_json(&self.snapshot);
-        let account = auth.username.as_deref()?;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as f64;
-        if auth.stored != Some(true) || auth.running || access.text("account") != Some(account)
-            || access.text("configuredMarket") != Some(SettingsVm::from_json(&self.snapshot).market.as_str())
-            || access.number("expiresAtMs")? <= now { return None; }
-        Some(access)
+        self.store_access.as_ref().filter(|access| self.store_access_is_current(access))
     }
 
     pub fn product_access(&self, product_id: &str) -> Option<String> {
