@@ -220,6 +220,19 @@ mod install_flow_tests {
         assert_eq!(ctrl.product_access("AAA000000004").as_deref(),Some("owned"));
         assert!(ctrl.product_access("AAA000000001").is_none());
     }
+    #[test]
+    fn release_checks_stay_available_during_an_unrelated_component_check() {
+        let mut ctrl=Controller::new(Lang::new("en"));
+        ctrl.page="settings".into();
+        ctrl.has_snapshot=true;
+        ctrl.implemented=vec!["runtime-family-check".into(),"component-updates-plan".into()];
+        ctrl.snapshot=Json::from_value(&json!({"settings":{"firstRunCompleted":true},"componentUpdates":{"running":true,"applying":false}}));
+        assert!(ctrl.can_check_runtime_release());
+        assert!(ctrl.can_check_backend_release());
+        ctrl.snapshot.set("componentUpdates",Some(Json::from_value(&json!({"running":true,"applying":true}))));
+        assert!(!ctrl.can_check_runtime_release());
+        assert!(!ctrl.can_check_backend_release());
+    }
 }
 
 pub(crate) fn package_bytes(value: &Json, field: &str) -> Option<f64> {
@@ -1598,10 +1611,10 @@ impl Controller {
         let roots=self.snapshot.items("games").iter().filter_map(|g|g.child("importedRuntimeContext")?.text("runtimeRoot")).filter(|v|crate::platform::chooser::valid_path(v)).collect::<std::collections::BTreeSet<_>>();
         (roots.len()==1).then(||roots.into_iter().next().unwrap().to_owned())
     }
-    fn runtime_input_idle(&self)->bool{self.page=="settings"&&self.has_snapshot&&self.picker.is_none()&&self.companion_note.is_empty()&&!self.snapshot.child("runtimeImport").is_some_and(|v|v.bool_or("running",false))&&!self.pending.values().any(|m|matches!(m.as_str(),"runtime-family-import"|"runtime-family-install"|"runtime-family-check"|"runtime-families"|"component-updates-plan"|"component-updates-apply"|"component-updates-retry"|"update-settings"))}
+    fn runtime_input_idle(&self)->bool{self.page=="settings"&&self.has_snapshot&&self.picker.is_none()&&self.companion_note.is_empty()&&!self.snapshot.child("runtimeImport").is_some_and(|v|v.bool_or("running",false))&&!self.pending.values().any(|m|matches!(m.as_str(),"runtime-family-import"|"runtime-family-install"|"runtime-family-check"|"runtime-families"|"component-updates-apply"|"component-updates-retry"|"update-settings"))}
     pub(crate) fn can_check_runtime_release(&self)->bool {
         self.runtime_input_idle() && self.implemented("runtime-family-check") && self.dialog.is_none()
-            && self.pending_chooser.is_none() && !self.snapshot.child("componentUpdates").is_some_and(|v|v.bool_or("running",false))
+            && self.pending_chooser.is_none() && !self.snapshot.child("componentUpdates").is_some_and(|v|v.bool_or("applying",false))
     }
     pub(crate) fn runtime_release_pending(&self)->Option<&str> {
         self.pending_labels.values().find_map(|label|label.strip_prefix("runtime-release:"))
@@ -1625,12 +1638,17 @@ impl Controller {
     }
     fn check_runtime_release(&mut self,ui:&App,wire:&Wire,family:&str) {
         if !self.can_check_runtime_release() || !matches!(family,"all"|"nexus-cachyos") {return;}
-        let (family,label)=if family=="all"{("nexus","runtime-release:all")}else{("nexus-cachyos","runtime-release:nexus-cachyos")};
-        let allow_pre=self.snapshot.child("runtime").is_some_and(|runtime|runtime.items("managedFamilies").iter()
-            .any(|item|item.text("id")==Some(family) && item.text("channel")==Some("prerelease")));
-        let args=vec![json!(family),json!({"allowCachyos":family=="nexus-cachyos","allowPrerelease":allow_pre})];
-        if let Err(error)=self.send(ui,wire,"runtime-family-check",args,label) {
-            self.toast(ui,"error",&self.lang.text(&error));
+        let targets: &[(&str,&str)] = if family=="all" {
+            &[("nexus","runtime-release:all"),("nexus-cachyos","runtime-release:all")]
+        } else { &[("nexus-cachyos","runtime-release:nexus-cachyos")] };
+        for (target,label) in targets {
+            let allow_pre=self.snapshot.child("runtime").is_some_and(|runtime|runtime.items("managedFamilies").iter()
+                .any(|item|item.text("id")==Some(*target) && item.text("channel")==Some("prerelease")));
+            let args=vec![json!(target),json!({"allowCachyos":*target=="nexus-cachyos","allowPrerelease":allow_pre})];
+            if let Err(error)=self.send(ui,wire,"runtime-family-check",args,label) {
+                self.toast(ui,"error",&self.lang.text(&error));
+                break;
+            }
         }
         self.paint(ui);
     }
@@ -2030,7 +2048,6 @@ impl Controller {
                 let message=error.and_then(|e|e["message"].as_str()).unwrap_or("Published runtime could not be checked.");
                 self.toast(ui,"error",&self.lang.text(message));
             }
-            if label=="runtime-release:all" { self.check_runtime_release(ui,wire,"nexus-cachyos"); }
             self.paint(ui);return;
         }
         if method==crate::core_runtime_import::rollback::REVIEW {
@@ -4191,7 +4208,7 @@ impl Controller {
                 self.send_account_action(ui, wire, "account-refresh");
             }
             "settings-runtime-scan" if ready => self.refresh_settings_runtimes(ui, wire),
-            "settings-backend-check" if ready && self.page=="settings" && self.can_check_component_updates()=>{
+            "settings-backend-check" if ready && self.page=="settings" && self.can_check_backend_release()=>{
                 if let Err(reason)=self.send(ui,wire,"component-updates-plan",vec![json!("backend")],"check-backend-release") {
                     self.toast(ui,"error",&self.lang.text(&reason));
                 }
@@ -4372,6 +4389,13 @@ impl Controller {
         if self.page!="settings" || self.dialog.is_some() || self.picker.is_some() {return;}
         let applicable = self.can_apply_component_plan(&plan);
         let mut lines = Vec::new();
+    pub(crate) fn can_check_backend_release(&self) -> bool {
+        self.implemented("component-updates-plan") && self.has_snapshot && self.companion_note.is_empty()
+            && !self.backend_release_check_pending()
+            && !self.snapshot.child("componentUpdates").is_some_and(|status| status.bool_or("applying", false))
+            && self.dialog.is_none() && self.picker.is_none()
+    }
+
         for item in plan.items("items").iter().take(12) {
             let (Some(label), Some(state)) = (item.text("label"), item.text("state")) else { continue };
             let status = match (item.text("component"),state) {

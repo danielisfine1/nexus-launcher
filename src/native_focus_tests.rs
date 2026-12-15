@@ -3030,6 +3030,9 @@ fn compiled_runtime_release_checks_both_families_before_first_install() {
     to_frame(6147,&mut draw);
     let request:Value=serde_json::from_slice(&frames.try_recv().unwrap()[4..]).unwrap();
     assert_eq!(request["method"],"runtime-family-check");assert_eq!(request["args"],json!(["nexus",{"allowCachyos":false,"allowPrerelease":false}]));
+    let second=serde_json::from_slice::<Value>(&frames.try_recv().unwrap()[4..]).unwrap();
+    assert_eq!(second["method"],"runtime-family-check");assert_eq!(second["args"],json!(["nexus-cachyos",{"allowCachyos":true,"allowPrerelease":false}]));
+    assert!(frames.try_recv().is_err());
     assert_eq!(ui.get_settings_runtime_check_busy(),"all");
     let review=json!({"id":"nexus","runtimeRoot":null,"compatible":true,"installSupported":true,"updateAvailable":true,"allowPrerelease":false,"available":{
         "version":"runtime-11.0-gaaaaaaaa","channel":"stable","requiresBackendVersion":"0.2.15","requiresLauncherVersion":"0.5.1","candidateSha256":"a".repeat(64)}});
@@ -3039,10 +3042,7 @@ fn compiled_runtime_release_checks_both_families_before_first_install() {
     draw();let standard=ui.get_settings_runtime_families().iter().find(|row|row.id=="nexus").unwrap();
     assert!(standard.detail.contains("runtime-11.0-gaaaaaaaa"));assert!(standard.detail.contains("Choose a runtime folder"));assert!(!standard.install_enabled);
     assert!(!hits.borrow().contains_key(&6149),"Only one runtime check control is rendered");
-    let request:Value=serde_json::from_slice(&frames.try_recv().unwrap()[4..]).unwrap();
-    assert_eq!(request["method"],"runtime-family-check");assert_eq!(request["args"],json!(["nexus-cachyos",{"allowCachyos":true,"allowPrerelease":false}]));
-    assert!(frames.try_recv().is_err());
-    let id=request["id"].as_str().unwrap();wire.complete_request(id);ctrl.borrow_mut().response(&ui,&wire,id,true,&json!({}),None);
+    let second_id=second["id"].as_str().unwrap();wire.complete_request(second_id);ctrl.borrow_mut().response(&ui,&wire,second_id,true,&json!({}),None);
     report["settings"]["runtimeRoot"]="/owned/inert-runtime".into();
     ctrl.borrow_mut().apply_snapshot(&ui,&report);draw();
     let standard=ui.get_settings_runtime_families().iter().find(|row|row.id=="nexus").unwrap();

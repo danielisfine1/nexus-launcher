@@ -1933,7 +1933,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     ui.set_settings_backend_block(backend.block_reason().map(|reason| t.text(reason)).unwrap_or_default().into());
     let component_updates=ctrl.implemented("component-updates-plan");
     ui.set_settings_backend_check(t.t("ui.check_for_updates_f26f327").into());
-    ui.set_settings_backend_check_enabled(if component_updates {ctrl.can_check_component_updates()} else {ctrl.can_check_backend_packages()});
+    ui.set_settings_backend_check_enabled(if component_updates {ctrl.can_check_backend_release()} else {ctrl.can_check_backend_packages()});
     ui.set_settings_backend_check_busy(ctrl.backend_release_check_pending());
     ui.set_settings_backend_update_visible(ctrl.pending_backend_update().is_some());
     ui.set_settings_backend_update_enabled(ctrl.backend_update_enabled());
