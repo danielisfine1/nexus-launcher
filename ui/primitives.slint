@@ -411,13 +411,13 @@ export component ProgressBar inherits Rectangle {
         x: indeterminate ? indet.offset : 0px;
     }
     indet := Timer {
-        interval: 1400ms / 24;
+        interval: 1400ms / 84;
         running: root.indeterminate;
         property <length> offset: 0px;
         property <int> step: 0;
         triggered => {
-            self.step = Math.mod(self.step + 1, 24);
-            self.offset = (self.step * 1.0 / 24.0) * (root.width * 1.6) - root.width * 0.3;
+            self.step = Math.mod(self.step + 1, 84);
+            self.offset = (self.step * 1.0 / 84.0) * (root.width * 1.6) - root.width * 0.3;
         }
     }
 }
