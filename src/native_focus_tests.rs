@@ -4782,7 +4782,7 @@ fn compiled_logout_confirmation_applies_only_to_the_displayed_account_roles() {
         for event in [WindowEvent::PointerMoved{position},WindowEvent::PointerPressed{position,button:PointerEventButton::Left},WindowEvent::PointerReleased{position,button:PointerEventButton::Left}]{ui.window().dispatch_event(event);}};
     draw();assert!(!ui.get_settings_account_logout_visible());
     ctrl.borrow_mut().apply_snapshot(&ui,&active);draw();assert!(ui.get_settings_account_logout_enabled());
-    click(6134,&mut draw);draw();assert!(ui.get_dialog_open());assert!(ui.get_dialog_detail().contains("removes device registration"));
+    click(6134,&mut draw);draw();assert!(ui.get_dialog_open());assert!(ui.get_dialog_detail().contains("Device registration and offline permissions are kept"));
     assert!(ui.get_dialog_detail().contains("Games and saves are kept"));assert!(frames.try_recv().is_err());
     click(8800,&mut draw);draw();assert!(!ui.get_dialog_open());assert!(frames.try_recv().is_err());
     click(6134,&mut draw);draw();
