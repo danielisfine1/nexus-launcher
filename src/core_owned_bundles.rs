@@ -121,7 +121,7 @@ fn refs<'a>(card: &'a Value, key: &str) -> impl Iterator<Item = &'a str> {
         .flatten()
         .filter_map(|v| v.as_str().filter(|id| product_id(id)))
 }
-fn pc_member(card: &Value) -> bool {
+pub(crate) fn pc_member(card: &Value) -> bool {
     card["productType"] == "Game"
         && card["packageFormat"] == "MSIXVC"
         && card["installability"] == "supported"

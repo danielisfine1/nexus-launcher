@@ -7,6 +7,9 @@ use serde_json::{json, Map, Value};
 
 use crate::{core, core_account};
 
+#[path = "core_pass_catalog.rs"]
+mod pass_catalog;
+
 const PLANS: [&str; 6] = ["CFQ7TTC0KGQ8", "CFQ7TTC0KHS0", "CFQ7TTC0P85B", "CFQ7TTC0K5DJ", "CFQ7TTC0K6L8", "CFQ7TTC10QFD"];
 const LIMIT: usize = 8_000_000;
 
@@ -53,6 +56,9 @@ struct Entitlements<'a> {
     rows: HashMap<&'a str, Row<'a>>,
     rejected: HashSet<&'a str>,
     expiry: DateTime<Utc>,
+    /// Base games the plan's public PC Game Pass catalog vouches for while the
+    /// feed has no row for them at all (see `pass_catalog`).
+    vouched: HashMap<String, DateTime<Utc>>,
 }
 
 impl<'a> Entitlements<'a> {
@@ -74,10 +80,16 @@ impl<'a> Entitlements<'a> {
             }
         }
         let expiry = checked.min(now).checked_add_signed(chrono::Duration::seconds(60))?;
-        Some(Self { rows, rejected, expiry })
+        Some(Self { rows, rejected, expiry, vouched: HashMap::new() })
     }
 
     fn access(&self, id: &str, now: DateTime<Utc>) -> Option<(&'static str, DateTime<Utc>)> {
+        // The catalog only fills a complete absence: any row, even a rejected
+        // one, keeps Microsoft's own answer below.
+        if !self.rows.contains_key(id) && !self.rejected.contains(id) {
+            let expiry = self.expiry.min(*self.vouched.get(id)?);
+            return (expiry > now).then_some(("gamepass", expiry));
+        }
         let mut current = id;
         let mut visited = HashSet::new();
         let (mut subscription, mut conditional) = (false, false);
@@ -217,7 +229,8 @@ pub(crate) fn library_proof_locked(profile: &std::path::Path, configured: &str, 
 fn project_library(account: &str, market: &str, payload: &Value, entitlements: &Entitlements<'_>, now: DateTime<Utc>) -> LibraryProof {
     LibraryProof { account: account.to_owned(), market: market.to_owned(), checked_at: payload["checkedAt"].as_str().unwrap_or_default().to_owned(),
         expiry: entitlements.expiry,
-        entries: entitlements.rows.keys().filter_map(|id| Some((id.to_string(), entitlements.access(id, now)?))).collect(),
+        entries: entitlements.rows.keys().copied().chain(entitlements.vouched.keys().map(String::as_str))
+            .filter_map(|id| Some((id.to_string(), entitlements.access(id, now)?))).collect(),
         purchased_roots: entitlements.rows.iter().filter_map(|(id,row)| {
             if row.parent.is_some() || row.conditional {return None;}
             let (kind,until)=entitlements.access(id,now)?;
@@ -380,7 +393,8 @@ fn with_verified_process<T>(profile: &std::path::Path, configured: &str, binary:
         }
     }
     let now = DateTime::<Utc>::from(SystemTime::now());
-    let entitlements = Entitlements::parse(&data, account, &market, now).ok_or(Unavailable)?;
+    let mut entitlements = Entitlements::parse(&data, account, &market, now).ok_or(Unavailable)?;
+    entitlements.vouched = pass_catalog::vouched(&data, &market, now);
     let result=project(account, &market, &data, &entitlements, now);
     confirm()?;
     Ok(result)
@@ -488,6 +502,43 @@ mod tests {
             assert_eq!(project(vec![make(base,Some(plan),"Active")])[base].0,"gamepass");
             assert!(!project(vec![make(base,Some(plan),"Revoked")]).contains_key(base));
         }
+    }
+
+    #[test]
+    fn catalog_voucher_only_fills_a_missing_row_and_routes_the_edition_to_its_base() {
+        const OFFER: &str = "9P2VGCTBMM52";
+        const BASE: &str = "9P38D19T7LRV";
+        let now = Utc::now();
+        let until = now + chrono::Duration::days(30);
+        let row = |id: &str, parent: Option<&str>, status: &str| json!({"productId":id,"status":status,"sharingSource":"None",
+            "special":false,"isTrial":false,"satisfiedByProductId":parent,"endDate":until.to_rfc3339()});
+        let data = |rows: Vec<Value>| json!({"schema":1,"account":"fixture","market":"CR","checkedAt":now.to_rfc3339(),"entitlements":rows});
+        let listed = data(vec![row("9PMQDM08SNK9", Some(PLANS[0]), "Active")]);
+        let mut rights = Entitlements::parse(&listed, "fixture", "CR", now).unwrap();
+        assert!(rights.access(BASE, now).is_none());
+        rights.vouched.insert(BASE.into(), until);
+        assert_eq!(rights.access(BASE, now).unwrap().0, "gamepass");
+        assert!(rights.access(OFFER, now).is_none());
+        let proof = project_library("fixture", "CR", &listed, &rights, now);
+        assert_eq!(proof.entries[BASE].0, "gamepass");
+        assert!(proof.purchased_roots.is_empty());
+        let fetch = |ids: &[&str], _: &str| -> std::io::Result<Vec<Value>> {
+            Ok(ids.iter().map(|id| if *id == OFFER {
+                json!({"productId":OFFER,"productType":"Game","packageFormat":"","installability":"unknown","singlePcBaseCandidate":BASE})
+            } else {
+                json!({"productId":id,"productType":"Game","packageFormat":"MSIXVC","installability":"supported"})
+            }).collect())
+        };
+        let routes = crate::core_library::bundles::subscription_base_routes(&proof, &[OFFER], now, fetch).unwrap();
+        assert_eq!(routes[OFFER].0, BASE);
+        // An expired voucher grants nothing.
+        rights.vouched.insert(BASE.into(), now - chrono::Duration::seconds(1));
+        assert!(rights.access(BASE, now).is_none());
+        // Microsoft's own row for the base, even a revoked one, always wins.
+        let revoked = data(vec![row("9PMQDM08SNK9", Some(PLANS[0]), "Active"), row(BASE, Some(PLANS[0]), "Revoked")]);
+        let mut rights = Entitlements::parse(&revoked, "fixture", "CR", now).unwrap();
+        rights.vouched.insert(BASE.into(), until);
+        assert!(rights.access(BASE, now).is_none());
     }
 
     const DIRECT: &str = "AAA000000001";
