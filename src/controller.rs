@@ -1072,7 +1072,16 @@ impl Controller {
             return;
         }
         self.requested_snapshot = true;
-        let _ = self.send(ui, wire, "get-snapshot", Vec::new(), "snapshot");
+        if self.send(ui, wire, "get-snapshot", Vec::new(), "snapshot").is_err() {
+            self.defer_snapshot_retry();
+        }
+    }
+
+    fn defer_snapshot_retry(&mut self) {
+        self.requested_snapshot = false;
+        self.snapshot_attempts = self.snapshot_attempts.saturating_add(1);
+        let delay = if self.snapshot_attempts <= 3 { 800 } else { 5000 };
+        self.snapshot_retry_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(delay));
     }
 
     pub fn frame(&mut self, ui: &App, wire: &Wire) {
@@ -2933,8 +2942,7 @@ impl Controller {
             }
             eprintln!("[nexus] {method} failed: {code}: {message}");
             if method == "get-snapshot" {
-                self.requested_snapshot = false;
-                self.snapshot_retry_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(800));
+                self.defer_snapshot_retry();
             }
             self.toast(ui, "error", &truth);
             return;
@@ -3207,6 +3215,8 @@ impl Controller {
     }
 
     pub fn apply_snapshot(&mut self, ui: &App, value: &Value) {
+        self.snapshot_retry_at = None;
+        self.snapshot_attempts = 0;
         let first_snapshot = !self.has_snapshot;
         let previous_settings = SettingsVm::from_json(&self.snapshot);
         let next = Json::from_value(value);
@@ -3404,17 +3414,11 @@ impl Controller {
         out
     }
 
-    /// Bounded startup retry (3 attempts total, no side effects are replayed).
+    /// Retry this read with a longer delay after repeated startup failures.
     pub fn retry_snapshot(&mut self, ui: &App, wire: &Wire) {
-        if let Some(at) = self.snapshot_retry_at {
-            if std::time::Instant::now() >= at {
-                self.snapshot_retry_at = None;
-                self.snapshot_attempts += 1;
-                if self.snapshot_attempts <= 3 {
-                    self.requested_snapshot = false;
-                    self.request_snapshot(ui, wire);
-                }
-            }
+        if self.snapshot_retry_at.is_some_and(|at| std::time::Instant::now() >= at) {
+            self.snapshot_retry_at = None;
+            self.request_snapshot(ui, wire);
         }
     }
 
@@ -4385,10 +4389,6 @@ impl Controller {
             && !self.snapshot.child("componentUpdates").is_some_and(|status| status.bool_or("running", false))
     }
 
-    fn show_component_plan(&mut self, ui:&App, plan:Json) {
-        if self.page!="settings" || self.dialog.is_some() || self.picker.is_some() {return;}
-        let applicable = self.can_apply_component_plan(&plan);
-        let mut lines = Vec::new();
     pub(crate) fn can_check_backend_release(&self) -> bool {
         self.implemented("component-updates-plan") && self.has_snapshot && self.companion_note.is_empty()
             && !self.backend_release_check_pending()
@@ -4396,6 +4396,10 @@ impl Controller {
             && self.dialog.is_none() && self.picker.is_none()
     }
 
+    fn show_component_plan(&mut self, ui:&App, plan:Json) {
+        if self.page!="settings" || self.dialog.is_some() || self.picker.is_some() {return;}
+        let applicable = self.can_apply_component_plan(&plan);
+        let mut lines = Vec::new();
         for item in plan.items("items").iter().take(12) {
             let (Some(label), Some(state)) = (item.text("label"), item.text("state")) else { continue };
             let status = match (item.text("component"),state) {
@@ -4957,8 +4961,8 @@ impl Controller {
         let now=std::time::Instant::now();
         if !self.has_snapshot || !self.implemented(method) || !self.companion_note.is_empty() || self.home_feed_requests[index].is_some()
             || (!force && self.home_feed_next[index].is_some_and(|due|now<due)){return;}
-        self.home_feed_next[index]=Some(now+std::time::Duration::from_secs(30));
         let Ok(id)=self.send(ui,wire,method,Vec::new(),method) else {return;};
+        self.home_feed_next[index]=Some(now+std::time::Duration::from_secs(30));
         self.home_feed_requests[index]=Some((id,self.ui_catalog_market()));
         if index==0 {self.store.featured_loading=true;self.store.featured_error=None;}
         else {
@@ -5377,6 +5381,9 @@ impl Controller {
 
     pub(crate) fn open_game_detail(&mut self, ui: &App, wire: &Wire, game_id: &str) {
         if self.detail.open && self.detail.kind=="game" && self.detail.id==game_id {
+            if self.detail.metadata.is_none() && self.detail.metadata_request.is_none() {
+                self.detail_load_metadata(ui, wire);
+            }
             self.refresh_detail_runtime(ui,wire);
             return;
         }
@@ -5637,8 +5644,8 @@ impl Controller {
         let Some(owner) = Self::home_history_owner(&self.snapshot) else { return; };
         let now = std::time::Instant::now();
         if self.home_history_next.is_some_and(|next|now<next) { return; }
-        self.home_history_next = Some(now + std::time::Duration::from_secs(120));
         if let Ok(id) = self.send(ui,wire,"xbox-social-people",vec![json!("games"),json!("me")],"home-history") {
+            self.home_history_next = Some(now + std::time::Duration::from_secs(120));
             self.home_history_request = Some((id,owner));
         }
     }
